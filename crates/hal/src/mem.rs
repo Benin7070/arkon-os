@@ -1,6 +1,60 @@
 //! Architecture-neutral physical memory map and layout descriptors.
 
-use crate::addr::{PhysAddr, VirtAddr};
+use crate::addr::{PAGE_SIZE, PhysAddr, VirtAddr};
+
+/// A page-aligned physical memory frame (`PAGE_SIZE` bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct PhysFrame(PhysAddr);
+
+impl PhysFrame {
+    /// Construct a [`PhysFrame`] from a `PAGE_SIZE`-aligned physical address.
+    pub const fn from_start_address(addr: PhysAddr) -> Option<Self> {
+        if addr.is_aligned(PAGE_SIZE) {
+            Some(Self(addr))
+        } else {
+            None
+        }
+    }
+
+    /// Return the frame containing `addr`, aligning down to `PAGE_SIZE`.
+    pub const fn containing_address(addr: PhysAddr) -> Self {
+        Self(addr.align_down(PAGE_SIZE))
+    }
+
+    /// Physical start address of this frame.
+    pub const fn start_address(self) -> PhysAddr {
+        self.0
+    }
+}
+
+/// Bridge for accessing physical memory frames from architecture-independent code.
+///
+/// # Safety
+/// Implementations must ensure that any non-`None` pointer returned for `(phys, len)`
+/// is valid for reads and writes of `len` bytes for the lifetime of the borrow.
+pub unsafe trait PhysMemory {
+    /// Translate a physical range `[phys, phys + len)` to a mutable byte pointer.
+    fn phys_to_mut_ptr(&self, phys: PhysAddr, len: usize) -> Option<*mut u8>;
+}
+
+/// Source of zeroed 4 KiB physical frames for page-table allocations.
+pub trait FrameSource {
+    /// Allocate a single zeroed 4 KiB physical frame.
+    fn alloc_zeroed_frame(&mut self) -> Option<PhysFrame>;
+}
+
+/// [`PhysMemory`] implementation backed by a bootloader Higher-Half Direct Map.
+#[derive(Debug, Clone, Copy)]
+pub struct HhdmPhysMemory(pub HhdmOffset);
+
+unsafe impl PhysMemory for HhdmPhysMemory {
+    fn phys_to_mut_ptr(&self, phys: PhysAddr, len: usize) -> Option<*mut u8> {
+        let _end = phys.as_u64().checked_add(len as u64)?;
+        let virt = self.0.phys_to_virt(phys)?;
+        Some(virt.as_u64() as *mut u8)
+    }
+}
 
 /// Classification of a physical memory region reported by firmware/bootloader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +227,14 @@ impl MemorySummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phys_frame_alignment() {
+        assert_eq!(PhysFrame::from_start_address(PhysAddr::new(0x1001)), None);
+        let frame = PhysFrame::from_start_address(PhysAddr::new(0x2000)).expect("aligned");
+        assert_eq!(frame.start_address(), PhysAddr::new(0x2000));
+        assert_eq!(PhysFrame::containing_address(PhysAddr::new(0x2abc)), frame);
+    }
 
     #[test]
     fn hhdm_roundtrip() {

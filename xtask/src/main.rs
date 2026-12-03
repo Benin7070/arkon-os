@@ -10,7 +10,7 @@ const LIMINE_REPO: &str = "https://github.com/limine-bootloader/limine.git";
 const LIMINE_BRANCH: &str = "v11.x-binary";
 
 /// Architecture-independent crates that must build on every target and pass host tests.
-const CORE_CRATES: &[&str] = &["hal"];
+const CORE_CRATES: &[&str] = &["hal", "mm"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arch {
@@ -199,6 +199,9 @@ fn cmd_check(root: &Path) -> Result<(), String> {
 
     let mut host_pkgs = vec!["xtask"];
     host_pkgs.extend_from_slice(CORE_CRATES);
+    if env::consts::ARCH == "x86_64" {
+        host_pkgs.push("arch_x86_64");
+    }
     let pkg_flags = package_args(&host_pkgs);
 
     run_step(

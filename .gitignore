@@ -1,8 +1,10 @@
 /target/
 /third_party/
+/changelogs/
 *.iso
 *.img
 *.log
 .DS_Store
 *.swp
 *~
+GEMINI.md

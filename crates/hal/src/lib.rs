@@ -7,9 +7,11 @@
 
 pub mod addr;
 pub mod mem;
+pub mod paging;
 pub mod trap;
 
 use core::fmt;
+use paging::PageMapper;
 use trap::FaultHandler;
 
 /// Basic early serial/text output and input interface implemented per architecture.
@@ -28,12 +30,17 @@ pub trait EarlyConsole: fmt::Write {
 pub trait Platform {
     /// Early console implementation for this platform.
     type Console: EarlyConsole;
+    /// Virtual page-table mapper implementation for this platform.
+    type Mapper: PageMapper;
 
     /// Human-readable architecture identifier (e.g. `"x86_64"`).
     fn arch_name() -> &'static str;
 
     /// Construct an uninitialized early console handle.
     fn console() -> Self::Console;
+
+    /// Return a mapper bound to the currently active page-table root.
+    fn active_page_mapper() -> Self::Mapper;
 
     /// Initialize CPU descriptors and exception/fault handlers.
     fn init_cpu(fault_handler: FaultHandler);

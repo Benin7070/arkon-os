@@ -4,9 +4,10 @@ members = [
     "xtask",
     "kernel",
     "crates/hal",
+    "crates/mm",
     "crates/arch_x86_64",
 ]
-default-members = ["xtask", "crates/hal"]
+default-members = ["xtask", "crates/hal", "crates/mm"]
 
 [workspace.package]
 edition = "2024"
@@ -15,6 +16,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 limine = "0.5.0"
 hal = { path = "crates/hal" }
+mm = { path = "crates/mm" }
 arch_x86_64 = { path = "crates/arch_x86_64" }
 
 [profile.release]
