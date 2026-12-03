@@ -212,6 +212,7 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
     }
 
     if let Some(bytes) = snapshot.initrd {
+        initrd::init(bytes);
         kprintln!(
             "[initrd] loaded {} B ({} user apps)",
             bytes.len(),
@@ -301,14 +302,16 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
         }
 
         if let Some(bytes) = snapshot.initrd {
-        kprintln!(
-            "[initrd] loaded {} B ({} user apps)",
-            bytes.len(),
-            initrd::count_files(bytes)
-        );
-    }
+        initrd::init(bytes);
+            initrd::init(bytes);
+            kprintln!(
+                "[initrd] loaded {} B ({} user apps)",
+                bytes.len(),
+                initrd::count_files(bytes)
+            );
+        }
 
-    log_memory_map(regions, &snapshot.mem_summary);
+        log_memory_map(regions, &snapshot.mem_summary);
     })
 }
 

@@ -268,8 +268,10 @@ impl IpcTable {
             if !entry.rights.has(EndpointRights::GRANT) {
                 return Err(IpcError::PermissionDenied);
             }
-            let h = HandleId(msg.transferred_handle as u16);
-            let target_entry = self.lookup_handle(sender_domain, h)?;
+            let Ok(h_idx) = u16::try_from(msg.transferred_handle) else {
+                return Err(IpcError::InvalidHandle);
+            };
+            let target_entry = self.lookup_handle(sender_domain, HandleId(h_idx))?;
             Some(target_entry)
         } else {
             None
@@ -358,6 +360,30 @@ impl IpcTable {
             msg: out_msg,
             wake_sender,
         })
+    }
+
+    /// Close a single IPC `handle` owned by `domain`, returning any blocked peer threads to wake.
+    pub fn close_handle(
+        &mut self,
+        domain: DomainId,
+        handle: HandleId,
+    ) -> Result<[Option<ThreadId>; MAX_WAITERS * 2], IpcError> {
+        let dom_idx = domain.0 as usize;
+        let h_idx = handle.0 as usize;
+        if dom_idx >= MAX_DOMAINS {
+            return Err(IpcError::InvalidDomain);
+        }
+        if h_idx >= MAX_HANDLES_PER_DOMAIN {
+            return Err(IpcError::InvalidHandle);
+        }
+        let entry = self.handles[dom_idx][h_idx]
+            .take()
+            .ok_or(IpcError::InvalidHandle)?;
+
+        let mut wake = [None; MAX_WAITERS * 2];
+        let mut wake_len = 0usize;
+        self.collect_and_release(entry.endpoint, &mut wake, &mut wake_len);
+        Ok(wake)
     }
 
     /// Close all IPC handles held by `domain`, returning any blocked peer threads to wake.
@@ -580,6 +606,42 @@ mod tests {
         ipc.revoke_domain(d1);
         assert_eq!(ipc.stats().active_endpoints, 1);
         ipc.revoke_domain(d2);
+        assert_eq!(ipc.stats().active_endpoints, 0);
+    }
+
+    #[test]
+    fn closes_handle_and_transfers_capability_in_message() {
+        let mut ipc = IpcTable::new();
+        let d1 = DomainId(1);
+        let d2 = DomainId(2);
+        let broker_1 = ipc.create_endpoint(d1, EndpointRights::all()).unwrap();
+        let broker_2 = ipc
+            .grant_handle(d1, broker_1, d2, EndpointRights::all())
+            .unwrap();
+        let priv_2 = ipc.create_endpoint(d2, EndpointRights::all()).unwrap();
+
+        let mut msg = IpcMessage::zeroed();
+        msg.tag = 7;
+        msg.transferred_handle = priv_2.0 as i32;
+        assert!(matches!(
+            ipc.try_send(d2, ThreadId(2), broker_2, msg),
+            Ok(SendOutcome::Sent { .. })
+        ));
+
+        let RecvOutcome::Received { msg: got, .. } =
+            ipc.try_recv(d1, ThreadId(1), broker_1).unwrap()
+        else {
+            panic!("expected message");
+        };
+        assert_eq!(got.tag, 7);
+        assert!(got.transferred_handle >= 0);
+
+        let transferred = HandleId(got.transferred_handle as u16);
+        assert_eq!(ipc.stats().active_endpoints, 2);
+        ipc.close_handle(d1, broker_1).unwrap();
+        ipc.close_handle(d2, broker_2).unwrap();
+        ipc.close_handle(d1, transferred).unwrap();
+        ipc.close_handle(d2, priv_2).unwrap();
         assert_eq!(ipc.stats().active_endpoints, 0);
     }
 }

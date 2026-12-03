@@ -4,6 +4,9 @@ members = [
     "sdk",
     "apps/hello",
     "apps/sysprobe",
+    "apps/init",
+    "apps/echo_srv",
+    "apps/echo_cli",
 ]
 
 [workspace.package]

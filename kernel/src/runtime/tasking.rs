@@ -4,10 +4,12 @@ use core::cell::UnsafeCell;
 
 use hal::Platform;
 use hal::addr::{PAGE_SIZE, VirtAddr};
-use hal::isolation::{Cap, DomainId};
+use hal::ipc::EndpointRights;
+use hal::isolation::{Cap, CapSet, DomainId};
 use hal::mem::HhdmPhysMemory;
 use hal::paging::{PageFlags, PageMapper};
 use hal::task::{Priority, TaskEntry, ThreadId, WaitReason};
+use ipc::HandleId;
 use sched::{MAX_THREADS, SchedStats, Scheduler, ThreadControlBlock};
 
 use crate::CurrentPlatform;
@@ -200,6 +202,53 @@ pub fn spawn_user_thread(
         )
         .map_err(|_| "scheduler slot race")
     })
+}
+
+/// Create an isolated domain, map `elf_bytes`, optionally grant `bootstrap`, and spawn its Ring 3 thread.
+pub fn spawn_elf_app(
+    name: &'static str,
+    elf_bytes: &[u8],
+    caps: CapSet,
+    quota_frames: usize,
+    bootstrap: Option<(HandleId, EndpointRights)>,
+) -> Result<(DomainId, ThreadId), &'static str> {
+    let caller_domain = current_domain();
+    let child_dom = domains::create_user_domain(name, caps, quota_frames)?;
+
+    let (entry, stack_top) = match domains::map_elf_image(child_dom, elf_bytes) {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = domains::destroy_domain(child_dom);
+            return Err(err);
+        }
+    };
+
+    if let Some((src_handle, rights)) = bootstrap
+        && ipc_rt::ipc_grant_handle(caller_domain, src_handle, child_dom, rights).is_err()
+    {
+        let _ = domains::destroy_domain(child_dom);
+        return Err("failed to grant bootstrap IPC handle");
+    }
+
+    match spawn_user_thread(name, child_dom, Priority::Normal, entry, stack_top, 0) {
+        Ok(tid) => Ok((child_dom, tid)),
+        Err(err) => {
+            ipc_rt::revoke_domain_ipc(child_dom);
+            let _ = domains::destroy_domain(child_dom);
+            Err(err)
+        }
+    }
+}
+
+/// Wait until a child domain exits and is reaped.
+pub fn wait_domain(target: DomainId) {
+    if target.0 == 0 || target == current_domain() {
+        return;
+    }
+    while domains::domain_exists(target) {
+        sleep_ms(10);
+        let _ = reap_exited_threads();
+    }
 }
 
 fn rollback_stack_pages(mem: &mut MemoryRuntime, stack_base: u64, pages: usize) {

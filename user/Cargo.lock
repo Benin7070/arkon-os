@@ -10,11 +10,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo_cli"
+version = "0.1.0"
+dependencies = [
+ "arkon_sdk",
+]
+
+[[package]]
+name = "echo_srv"
+version = "0.1.0"
+dependencies = [
+ "arkon_sdk",
+]
+
+[[package]]
 name = "hal"
 version = "0.1.0"
 
 [[package]]
 name = "hello"
+version = "0.1.0"
+dependencies = [
+ "arkon_sdk",
+]
+
+[[package]]
+name = "init"
 version = "0.1.0"
 dependencies = [
  "arkon_sdk",

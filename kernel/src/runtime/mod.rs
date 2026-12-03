@@ -16,13 +16,15 @@ use crate::CurrentPlatform;
 
 pub use domains::{
     create_domain, create_user_domain, destroy_domain, domain_alloc_frame, domain_free_frame,
-    domain_info, map_elf_image, map_user_image, require_cap,
+    domain_info, map_user_image, require_cap,
 };
-pub use ipc_rt::{ipc_create_endpoint, ipc_grant_handle, ipc_recv, ipc_send, ipc_stats};
+pub use ipc_rt::{
+    ipc_close_handle, ipc_create_endpoint, ipc_grant_handle, ipc_recv, ipc_send, ipc_stats,
+};
 pub use tasking::{
     TIMER_HZ, current_domain, current_thread_id, exit_current_thread, init_idle_thread,
     on_schedule_trap, reap_exited_threads, sched_snapshot, sched_stats, sleep_ms, sleep_ticks,
-    spawn_thread, spawn_user_thread, terminate_faulting_user_thread,
+    spawn_elf_app, spawn_thread, spawn_user_thread, terminate_faulting_user_thread, wait_domain,
 };
 
 pub struct IrqLock<T> {

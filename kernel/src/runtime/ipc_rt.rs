@@ -29,6 +29,18 @@ pub fn ipc_grant_handle(
     IPC.with(|ipc| ipc.grant_handle(from, src_handle, to, mask))
 }
 
+pub fn ipc_close_handle(domain: DomainId, handle: HandleId) -> Result<(), IpcError> {
+    IPC.with(|ipc| {
+        let wake = ipc.close_handle(domain, handle)?;
+        tasking::with_scheduler(|s| {
+            for tid in wake.into_iter().flatten() {
+                s.wake_thread(tid);
+            }
+        });
+        Ok(())
+    })
+}
+
 /// Send an IPC message from the current thread, blocking on `WaitReason::Ipc` if full.
 pub fn ipc_send(handle: HandleId, msg: IpcMessage) -> Result<(), IpcError> {
     loop {

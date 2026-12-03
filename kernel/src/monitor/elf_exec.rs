@@ -1,7 +1,6 @@
 //! Execute ELF64 user binaries loaded from the Limine boot initrd module.
 
 use hal::isolation::{Cap, CapSet};
-use hal::task::Priority;
 
 use crate::{initrd, kprintln, runtime};
 
@@ -38,43 +37,20 @@ pub(super) fn exec_app(archive: Option<&[u8]>, name: &str) {
         return;
     };
 
-    let caps = CapSet::of(Cap::ConsoleIo)
+    let mut caps = CapSet::of(Cap::ConsoleIo)
         .with(Cap::Ipc)
         .with(Cap::MemAlloc);
-    let Ok(dom) = runtime::create_user_domain("elf-app", caps, 64) else {
-        kprintln!("[err] failed to create user domain for '{name}'");
-        return;
-    };
+    if name == "init" {
+        caps = caps.with(Cap::TaskControl);
+    }
 
-    let (entry, stack_top) = match runtime::map_elf_image(dom, elf_bytes) {
-        Ok(res) => res,
-        Err(err) => {
-            let _ = runtime::destroy_domain(dom);
-            kprintln!("[err] ELF load failed for '{name}': {err}");
-            return;
-        }
-    };
-
-    match runtime::spawn_user_thread("elf-app", dom, Priority::Normal, entry, stack_top, 0) {
-        Ok(tid) => {
-            kprintln!(
-                "[elf] spawned '{}' th#{} dom#{} entry={:#x}",
-                name,
-                tid.0,
-                dom.0,
-                entry
-            );
-            for _ in 0..200 {
-                runtime::sleep_ms(10);
-                let _ = runtime::reap_exited_threads();
-                if runtime::domain_info(dom).is_none() {
-                    break;
-                }
-            }
+    match runtime::spawn_elf_app("elf-app", elf_bytes, caps, 64, None) {
+        Ok((dom, tid)) => {
+            kprintln!("[elf] spawned '{}' th#{} dom#{}", name, tid.0, dom.0);
+            runtime::wait_domain(dom);
         }
         Err(err) => {
-            let _ = runtime::destroy_domain(dom);
-            kprintln!("[err] spawn_user_thread failed: {err}");
+            kprintln!("[err] exec '{}' failed: {err}", name);
         }
     }
 }

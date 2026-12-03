@@ -4,8 +4,9 @@
 
 use core::fmt::{self, Arguments, Write};
 
-pub use hal::ipc::{EndpointRights, IPC_MAX_DATA, IpcMessage};
-pub use hal::syscall::SyscallNumber;
+pub use hal::ipc::{EndpointRights, IPC_MAX_DATA, IpcMessage, NO_HANDLE};
+pub use hal::isolation::{Cap, CapSet};
+pub use hal::syscall::{SpawnArgs, SyscallNumber};
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -85,6 +86,59 @@ pub fn ipc_recv(handle: u32, out: &mut IpcMessage) -> i64 {
         out as *mut IpcMessage as u64,
         0,
     )
+}
+
+/// Create a new capability IPC endpoint owned by the caller domain.
+pub fn ipc_create(rights: EndpointRights) -> i64 {
+    syscall3(SyscallNumber::IpcCreate, rights.bits() as u64, 0, 0)
+}
+
+/// Close an IPC capability handle owned by the caller domain.
+pub fn ipc_close(handle: u32) -> i64 {
+    syscall3(SyscallNumber::IpcClose, handle as u64, 0, 0)
+}
+
+/// Attenuate & grant a capability handle into a controlled target domain.
+pub fn ipc_grant(src_handle: u32, target_domain: u16, mask: EndpointRights) -> i64 {
+    syscall3(
+        SyscallNumber::IpcGrant,
+        src_handle as u64,
+        target_domain as u64,
+        mask.bits() as u64,
+    )
+}
+
+/// Return the calling domain's numeric ID.
+pub fn get_dom() -> i64 {
+    syscall3(SyscallNumber::GetDom, 0, 0, 0)
+}
+
+/// Spawn a named ELF64 application from initrd with capability attenuation and optional bootstrap handle.
+pub fn spawn(
+    name: &str,
+    caps: CapSet,
+    quota_frames: u32,
+    bootstrap: Option<(u32, EndpointRights)>,
+) -> i64 {
+    let (bh, br) = match bootstrap {
+        Some((h, r)) => (h as i32, r.bits()),
+        None => (NO_HANDLE, 0),
+    };
+    let args = SpawnArgs {
+        name_ptr: name.as_ptr() as u64,
+        name_len: name.len() as u64,
+        caps: caps.bits(),
+        quota_frames,
+        bootstrap_handle: bh,
+        bootstrap_rights: br,
+        _pad: [0; 3],
+    };
+    syscall3(SyscallNumber::Spawn, &args as *const SpawnArgs as u64, 0, 0)
+}
+
+/// Wait for a spawned child domain to exit and be reclaimed.
+pub fn wait_domain(domain_id: u16) -> i64 {
+    syscall3(SyscallNumber::WaitDomain, domain_id as u64, 0, 0)
 }
 
 struct LineWriter {

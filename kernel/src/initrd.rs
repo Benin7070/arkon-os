@@ -1,6 +1,40 @@
 //! Zero-allocation USTAR tar archive reader for Limine boot initrd modules.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 const BLOCK_SIZE: usize = 512;
+
+static INITRD_PTR: AtomicUsize = AtomicUsize::new(0);
+static INITRD_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Register the immutable boot initrd archive slice (called once during boot).
+pub fn init(archive: &'static [u8]) {
+    INITRD_PTR.store(archive.as_ptr() as usize, Ordering::Release);
+    INITRD_LEN.store(archive.len(), Ordering::Release);
+}
+
+/// Retrieve the registered boot initrd archive slice, if loaded.
+pub fn get() -> Option<&'static [u8]> {
+    let ptr = INITRD_PTR.load(Ordering::Acquire);
+    let len = INITRD_LEN.load(Ordering::Acquire);
+    if ptr == 0 || len == 0 {
+        return None;
+    }
+    // SAFETY: registered once from Limine's boot-time module HHDM memory.
+    Some(unsafe { core::slice::from_raw_parts(ptr as *const u8, len) })
+}
+
+/// Look up `(static_name, elf_bytes)` for an application inside the registered boot initrd archive.
+pub fn find_entry(target: &str) -> Option<(&'static str, &'static [u8])> {
+    let archive = get()?;
+    let mut matched = None;
+    for_each_file(archive, |name, data| {
+        if name == target && matched.is_none() {
+            matched = Some((name, data));
+        }
+    });
+    matched
+}
 
 pub fn find_file<'a>(archive: &'a [u8], target: &str) -> Option<&'a [u8]> {
     let mut matched = None;

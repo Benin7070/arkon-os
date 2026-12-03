@@ -61,6 +61,16 @@ impl CapSet {
         Self(self.0 & !(cap as u32))
     }
 
+    /// Construct a [`CapSet`] from raw bits, masking unknown bits.
+    pub const fn from_bits_truncate(bits: u32) -> Self {
+        Self(bits & Self::kernel_full().bits())
+    }
+
+    /// Return the intersection (attenuation) of two capability sets.
+    pub const fn intersect(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
     /// Return `true` if `cap` is present in this set.
     pub const fn has(self, cap: Cap) -> bool {
         (self.0 & (cap as u32)) != 0

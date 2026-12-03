@@ -48,6 +48,11 @@ impl EndpointRights {
     pub const fn bits(self) -> u8 {
         self.0
     }
+
+    /// Construct [`EndpointRights`] from raw bits, masking unknown bits.
+    pub const fn from_bits_truncate(bits: u8) -> Self {
+        Self(bits & Self::all().0)
+    }
 }
 
 /// Fixed-layout IPC message exchanged between user domains and the kernel.
