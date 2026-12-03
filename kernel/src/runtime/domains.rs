@@ -1,5 +1,6 @@
 //! Isolation domain management, capabilities, quotas, and user address-space mapping.
 
+use elf::{ArchMachine, Elf64Image};
 use hal::Platform;
 use hal::addr::{PAGE_SIZE, VirtAddr};
 use hal::isolation::{Cap, CapSet, DomainId, IsolationError};
@@ -139,6 +140,124 @@ fn arch_mapper_for_root(root: PhysFrame) -> <CurrentPlatform as Platform>::Mappe
     #[cfg(target_arch = "x86_64")]
     {
         arch_x86_64::paging::ActivePageMapper::with_root(root)
+    }
+}
+
+/// Validate and map a static `ELF64` executable with strict `W^X` segments and an 8 KiB stack.
+pub fn map_elf_image(
+    user_domain: DomainId,
+    elf_bytes: &[u8],
+) -> Result<(usize, usize), &'static str> {
+    const USER_STACK_BASE: u64 = 0x0000_0000_0080_0000;
+    const USER_STACK_PAGES: usize = 2;
+
+    let arch = ArchMachine::current().ok_or("unsupported target architecture")?;
+    let image = Elf64Image::parse(elf_bytes, arch).map_err(|_| "invalid or unsafe ELF64 image")?;
+    let root = domain_root(user_domain).ok_or("domain has no user address space")?;
+
+    let guard_start = USER_STACK_BASE - PAGE_SIZE;
+    let stack_end = USER_STACK_BASE + (USER_STACK_PAGES as u64) * PAGE_SIZE;
+    let mut total_pages = USER_STACK_PAGES;
+    for seg in image.segments() {
+        let start_page = seg.vaddr & !(PAGE_SIZE - 1);
+        let end_page = (seg.vaddr + seg.mem_size as u64).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+        if start_page < stack_end && guard_start < end_page {
+            return Err("ELF segment overlaps user stack region");
+        }
+        total_pages += ((end_page - start_page) / PAGE_SIZE) as usize;
+    }
+
+    charge_frames(user_domain, total_pages).map_err(|err| match err {
+        hal::isolation::IsolationError::MissingCapability { .. } => {
+            "missing MemAlloc capability for ELF image"
+        }
+        hal::isolation::IsolationError::QuotaExceeded { .. } => {
+            "domain quota exceeded for ELF image"
+        }
+        hal::isolation::IsolationError::InvalidDomain => "invalid domain for ELF image",
+    })?;
+
+    let map_res = with_memory(|mem| {
+        let phys_mem = HhdmPhysMemory(mem.hhdm);
+        let mut user_mapper = arch_mapper_for_root(root);
+
+        for seg in image.segments() {
+            let seg_bytes = image.segment_bytes(seg);
+            let seg_start = seg.vaddr;
+            let seg_file_end = seg.vaddr + seg.file_size as u64;
+            let start_page = seg_start & !(PAGE_SIZE - 1);
+            let end_page = (seg.vaddr + seg.mem_size as u64).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+
+            let mut page = start_page;
+            while page < end_page {
+                let frame = mem.frames.alloc_frame().map_err(|_| "oom elf page")?;
+                let copy_start = page.max(seg_start);
+                let copy_end = (page + PAGE_SIZE).min(seg_file_end);
+                if copy_start < copy_end {
+                    let page_off = (copy_start - page) as usize;
+                    let file_off = (copy_start - seg_start) as usize;
+                    let len = (copy_end - copy_start) as usize;
+                    if let Some(ptr) =
+                        phys_mem.phys_to_mut_ptr(frame.start_address(), PAGE_SIZE as usize)
+                    {
+                        // SAFETY: newly zeroed 4 KiB frame via HHDM; `page_off + len <= PAGE_SIZE`.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                seg_bytes[file_off..].as_ptr(),
+                                ptr.add(page_off),
+                                len,
+                            );
+                        }
+                    }
+                }
+                if user_mapper
+                    .map_4k(
+                        VirtAddr::new(page),
+                        frame,
+                        seg.flags,
+                        &mut mem.frames,
+                        &phys_mem,
+                    )
+                    .is_err()
+                {
+                    let _ = mem.frames.dealloc_frame(frame);
+                    return Err("failed to map ELF segment page");
+                }
+                page += PAGE_SIZE;
+            }
+        }
+
+        for p in 0..USER_STACK_PAGES {
+            let frame = mem.frames.alloc_frame().map_err(|_| "oom user stack")?;
+            let virt = VirtAddr::new(USER_STACK_BASE + (p as u64) * PAGE_SIZE);
+            if user_mapper
+                .map_4k(
+                    virt,
+                    frame,
+                    PageFlags::user_rw(),
+                    &mut mem.frames,
+                    &phys_mem,
+                )
+                .is_err()
+            {
+                let _ = mem.frames.dealloc_frame(frame);
+                return Err("failed to map user stack page");
+            }
+        }
+
+        Ok((image.entry as usize, stack_end as usize))
+    });
+
+    match map_res {
+        Some(Ok(entry_and_stack)) => Ok(entry_and_stack),
+        Some(Err(err)) => {
+            release_frames(user_domain, total_pages);
+            Err(err)
+        }
+        None => {
+            release_frames(user_domain, total_pages);
+            Err("memory runtime unavailable")
+        }
     }
 }
 

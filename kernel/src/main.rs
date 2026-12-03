@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod boot_info;
+mod initrd;
 mod monitor;
 mod runtime;
 mod syscall;
@@ -15,7 +16,7 @@ use hal::paging::PageMapper;
 use hal::trap::FaultInfo;
 use limine::BaseRevision;
 use limine::request::{
-    BootloaderInfoRequest, ExecutableAddressRequest, HhdmRequest, MemoryMapRequest,
+    BootloaderInfoRequest, ExecutableAddressRequest, HhdmRequest, MemoryMapRequest, ModuleRequest,
     RequestsEndMarker, RequestsStartMarker,
 };
 use mm::{FrameAllocator, LockedHeap, map_heap_region};
@@ -58,6 +59,10 @@ static KERNEL_ADDRESS_REQUEST: ExecutableAddressRequest = ExecutableAddressReque
 #[used]
 #[unsafe(link_section = ".requests")]
 static MEMORY_MAP_REQUEST: MemoryMapRequest = MemoryMapRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MODULE_REQUEST: ModuleRequest = ModuleRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests_end_marker")]
@@ -161,6 +166,17 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
     let (region_count, mem_summary) = collect_memory_regions(memmap_entries, &mut regions_buf);
     let regions = &regions_buf[..region_count];
 
+    let initrd_bytes = MODULE_REQUEST.get_response().and_then(|resp| {
+        resp.modules()
+            .iter()
+            .find(|f| f.string().to_bytes() == b"initrd")
+            .or_else(|| resp.modules().first())
+            .map(|f| {
+                // SAFETY: Limine guarantees module memory `[addr, addr + size)` is mapped via HHDM.
+                unsafe { core::slice::from_raw_parts(f.addr(), f.size() as usize) }
+            })
+    });
+
     let snapshot = SystemSnapshot {
         arch_name: P::arch_name(),
         limine_supported: BASE_REVISION.is_supported(),
@@ -169,6 +185,7 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
         hhdm,
         kernel_bases,
         mem_summary,
+        initrd: initrd_bytes,
     };
 
     kprintln!(
@@ -191,6 +208,14 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
             "[boot] kernel bases: phys={:#012x} virt={:#018x}",
             bases.phys_base.as_u64(),
             bases.virt_base.as_u64()
+        );
+    }
+
+    if let Some(bytes) = snapshot.initrd {
+        kprintln!(
+            "[initrd] loaded {} B ({} user apps)",
+            bytes.len(),
+            initrd::count_files(bytes)
         );
     }
 
@@ -267,7 +292,23 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
     );
 
     monitor::run_monitor::<P, _>(&snapshot, || {
-        log_memory_map(regions, &snapshot.mem_summary);
+        if let Some(bytes) = snapshot.initrd {
+            kprintln!(
+                "[initrd] loaded {} B ({} user apps)",
+                bytes.len(),
+                initrd::count_files(bytes)
+            );
+        }
+
+        if let Some(bytes) = snapshot.initrd {
+        kprintln!(
+            "[initrd] loaded {} B ({} user apps)",
+            bytes.len(),
+            initrd::count_files(bytes)
+        );
+    }
+
+    log_memory_map(regions, &snapshot.mem_summary);
     })
 }
 

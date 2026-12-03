@@ -1,3 +1,5 @@
+mod initrd;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +12,7 @@ const LIMINE_REPO: &str = "https://github.com/limine-bootloader/limine.git";
 const LIMINE_BRANCH: &str = "v11.x-binary";
 
 /// Architecture-independent crates that must build on every target and pass host tests.
-const CORE_CRATES: &[&str] = &["hal", "mm", "sched", "ipc"];
+const CORE_CRATES: &[&str] = &["hal", "mm", "sched", "ipc", "elf"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arch {
@@ -260,6 +262,8 @@ fn cmd_check(root: &Path) -> Result<(), String> {
         "kernel build (x86_64)",
     )?;
 
+    initrd::clippy_user_workspace(root)?;
+
     Ok(())
 }
 
@@ -343,6 +347,8 @@ fn cmd_build(root: &Path, arch: Arch, release: bool) -> Result<PathBuf, String> 
         .map_err(|e| format!("copy limine.conf: {e}"))?;
     fs::copy(&kernel_elf, esp_dir.join("boot").join("kernel.elf"))
         .map_err(|e| format!("copy kernel.elf: {e}"))?;
+
+    initrd::build_and_pack_initrd(root, &esp_dir.join("boot"), arch, release)?;
 
     Ok(esp_dir)
 }
@@ -451,7 +457,7 @@ fn watch_fingerprint(root: &Path) -> (u64, SystemTime) {
 
     let mut count = 0u64;
     let mut newest = UNIX_EPOCH;
-    for rel in ["Cargo.toml", "boot", "crates", "kernel"] {
+    for rel in ["Cargo.toml", "boot", "crates", "kernel", "user"] {
         walk(&root.join(rel), &mut count, &mut newest);
     }
     (count, newest)

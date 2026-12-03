@@ -16,7 +16,7 @@ use crate::CurrentPlatform;
 
 pub use domains::{
     create_domain, create_user_domain, destroy_domain, domain_alloc_frame, domain_free_frame,
-    domain_info, map_user_image, require_cap,
+    domain_info, map_elf_image, map_user_image, require_cap,
 };
 pub use ipc_rt::{ipc_create_endpoint, ipc_grant_handle, ipc_recv, ipc_send, ipc_stats};
 pub use tasking::{

@@ -7,6 +7,7 @@ use sched::MAX_THREADS;
 
 use crate::{kprint, kprintln, runtime};
 
+mod elf_exec;
 mod mem_tests;
 mod user_tests;
 
@@ -19,6 +20,7 @@ pub struct SystemSnapshot {
     pub hhdm: Option<HhdmOffset>,
     pub kernel_bases: Option<KernelImageBases>,
     pub mem_summary: MemorySummary,
+    pub initrd: Option<&'static [u8]>,
 }
 
 /// Interactive serial monitor loop running inside the `kernel-monitor` thread.
@@ -90,7 +92,7 @@ fn dispatch<P: Platform, F>(
     match cmd {
         "help" => {
             kprintln!(
-                "commands: help | info | mem | memtest | vmemtest | heaptest | stats | threads | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
+                "commands: help | info | mem | memtest | vmemtest | heaptest | stats | threads | apps | exec <app> | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
                  tip: press Ctrl-A c in terminal for the QEMU hardware monitor"
             );
         }
@@ -101,6 +103,11 @@ fn dispatch<P: Platform, F>(
         "heaptest" => mem_tests::run_heaptest(),
         "stats" => print_stats(snapshot, cmd_count, idle_sleeps),
         "tasks" | "threads" => print_threads(),
+        "apps" | "ls" => elf_exec::list_apps(snapshot.initrd),
+        cmd if cmd == "exec" || cmd.starts_with("exec ") => {
+            let name = cmd.strip_prefix("exec").unwrap_or("").trim();
+            elf_exec::exec_app(snapshot.initrd, name);
+        }
         "spawn" => mem_tests::spawn_demo_worker(),
         "isotest" => mem_tests::run_isolation_test(),
         "usertest" => user_tests::run_user_test(),

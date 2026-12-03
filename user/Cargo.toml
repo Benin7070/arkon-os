@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "sdk",
+    "apps/hello",
+    "apps/sysprobe",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+hal = { path = "../crates/hal" }
+arkon_sdk = { path = "sdk" }
+
+[profile.dev]
+panic = "abort"
+strip = "debuginfo"
+
+[profile.release]
+panic = "abort"
+strip = "debuginfo"
+lto = "thin"

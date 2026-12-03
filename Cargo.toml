@@ -8,6 +8,7 @@ members = [
     "crates/core/mm",
     "crates/core/sched",
     "crates/core/ipc",
+    "crates/core/elf",
 ]
 default-members = [
     "xtask",
@@ -15,6 +16,7 @@ default-members = [
     "crates/core/mm",
     "crates/core/sched",
     "crates/core/ipc",
+    "crates/core/elf",
 ]
 
 [workspace.package]
@@ -27,6 +29,7 @@ hal = { path = "crates/hal" }
 mm = { path = "crates/core/mm" }
 sched = { path = "crates/core/sched" }
 ipc = { path = "crates/core/ipc" }
+elf = { path = "crates/core/elf" }
 arch_x86_64 = { path = "crates/arch/x86_64" }
 
 [profile.release]
