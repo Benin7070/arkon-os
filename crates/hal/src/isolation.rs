@@ -14,6 +14,8 @@ pub enum Cap {
     TelemetryRead = 1 << 3,
     /// Perform privileged system-wide actions (trigger faults, halt/reboot).
     SysAdmin = 1 << 4,
+    /// Send/receive capability-scoped IPC messages.
+    Ipc = 1 << 5,
 }
 
 /// Bitmask of capabilities granted to an isolation domain.
@@ -27,9 +29,9 @@ impl CapSet {
         Self(0)
     }
 
-    /// Minimal worker capability set (console output + bounded memory allocation).
+    /// Minimal worker capability set (console output, bounded memory allocation, and IPC).
     pub const fn worker_default() -> Self {
-        Self((Cap::ConsoleIo as u32) | (Cap::MemAlloc as u32))
+        Self((Cap::ConsoleIo as u32) | (Cap::MemAlloc as u32) | (Cap::Ipc as u32))
     }
 
     /// Full kernel-monitor capabilities.
@@ -39,7 +41,8 @@ impl CapSet {
                 | (Cap::MemAlloc as u32)
                 | (Cap::TaskControl as u32)
                 | (Cap::TelemetryRead as u32)
-                | (Cap::SysAdmin as u32),
+                | (Cap::SysAdmin as u32)
+                | (Cap::Ipc as u32),
         )
     }
 

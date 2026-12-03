@@ -6,9 +6,14 @@ A hobby operating system written in Rust with a focus on **privacy**, **ease of 
 
 The workspace separates architecture-independent logic from platform code so components can be built concurrently and tested on both bare-metal targets and the host:
 
-- `crates/hal`: Hardware Abstraction Layer traits and architecture-neutral types (`no_std`, host-testable).
-- `crates/arch_x86_64`: `x86_64` implementation of `hal` (GDT/TSS, IDT exception stubs, COM1 serial, CPU primitives).
-- `kernel`: Thin Limine boot wiring, memory-map/HHDM reporting, and interactive serial monitor (`arkon>`).
+- `crates/hal`: Hardware Abstraction Layer traits, syscall ABI, isolation, IPC, and architecture-neutral types (`no_std`, host-testable).
+- `crates/arch/<arch>`: Architecture implementations of `hal` (`x86_64` GDT/TSS, IDT, paging, SYSCALL/SYSRET, PIT/PIC, COM1 serial).
+- `crates/core/mm`: Bitmap physical frame allocator (auto zero-scrub on alloc & free) and coalescing linked-list kernel heap allocator.
+- `crates/core/sched`: 4-band O(1) priority scheduler, isolation domains, capabilities, and memory quotas.
+- `crates/core/ipc`: Bounded, zero-allocation capability IPC endpoints and handle transfer tables.
+- `crates/drivers/`: Hardware drivers (depending only on `hal`; introduced in Phase 5+).
+- `kernel`: Thin Limine boot wiring, modular `runtime/`, `monitor/` shell/self-tests, and `syscall.rs` dispatcher.
+- `user/`: Future Ring 3 SDK, system services, and compatibility/application layers.
 - `boot`: Limine bootloader configuration (`limine.conf`).
 - `xtask`: Pure-Rust build, check, QEMU runner, and live-reload orchestrator.
 

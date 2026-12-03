@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 hal.workspace = true
+ipc.workspace = true
 limine.workspace = true
 mm.workspace = true
 sched.workspace = true

@@ -4,8 +4,9 @@
 extern crate alloc;
 
 mod boot_info;
+mod monitor;
 mod runtime;
-mod shell;
+mod syscall;
 
 use hal::Platform;
 use hal::addr::{PhysAddr, VirtAddr};
@@ -18,7 +19,7 @@ use limine::request::{
     RequestsEndMarker, RequestsStartMarker,
 };
 use mm::{FrameAllocator, LockedHeap, map_heap_region};
-use shell::SystemSnapshot;
+use monitor::SystemSnapshot;
 
 #[cfg(target_arch = "x86_64")]
 pub type CurrentPlatform = arch_x86_64::X86_64;
@@ -69,12 +70,13 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     CurrentPlatform::halt_forever();
 }
 
-fn handle_cpu_fault(info: &FaultInfo) {
+fn handle_cpu_fault(info: &FaultInfo, frame_rsp: usize) -> Option<usize> {
     let kind = if info.recoverable { "trap" } else { "fault" };
     kprintln!(
-        "\n[{kind}] vec={} ({}) rip={:#018x} rsp={:#018x} flags={:#x}",
+        "\n[{kind}] vec={} ({}) user={} rip={:#018x} rsp={:#018x} flags={:#x}",
         info.vector,
         info.name,
+        info.from_user,
         info.instruction_ptr,
         info.stack_ptr,
         info.flags
@@ -85,9 +87,16 @@ fn handle_cpu_fault(info: &FaultInfo) {
     if let Some(addr) = info.fault_addr {
         kprintln!("[{kind}] fault_addr={addr:#018x}");
     }
-    if !info.recoverable {
-        kprintln!("[{kind}] fatal CPU exception; halting");
+    if info.from_user && !info.recoverable {
+        let tid = runtime::current_thread_id().0;
+        let dom = runtime::current_domain().0;
+        kprintln!("[sec] terminated faulting user th#{tid} (dom#{dom}); kernel unaffected");
+        return runtime::terminate_faulting_user_thread(frame_rsp);
     }
+    if !info.recoverable {
+        kprintln!("[{kind}] fatal kernel CPU exception; halting");
+    }
+    None
 }
 
 fn collect_memory_regions(
@@ -249,14 +258,15 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
     }
 
     runtime::init_idle_thread();
+    P::init_syscalls(syscall::handle_syscall);
     P::init_timer(runtime::TIMER_HZ, runtime::on_schedule_trap);
     P::enable_interrupts();
     kprintln!(
-        "[sched] 4-band O(1) thread scheduler ({} Hz) and isolation domains enabled",
+        "[sched] 4-band O(1) thread scheduler ({} Hz), ring 3 syscalls, and isolation domains enabled",
         runtime::TIMER_HZ
     );
 
-    shell::run_monitor::<P, _>(&snapshot, || {
+    monitor::run_monitor::<P, _>(&snapshot, || {
         log_memory_map(regions, &snapshot.mem_summary);
     })
 }

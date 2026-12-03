@@ -4,11 +4,18 @@ members = [
     "xtask",
     "kernel",
     "crates/hal",
-    "crates/mm",
-    "crates/sched",
-    "crates/arch_x86_64",
+    "crates/arch/x86_64",
+    "crates/core/mm",
+    "crates/core/sched",
+    "crates/core/ipc",
 ]
-default-members = ["xtask", "crates/hal", "crates/mm", "crates/sched"]
+default-members = [
+    "xtask",
+    "crates/hal",
+    "crates/core/mm",
+    "crates/core/sched",
+    "crates/core/ipc",
+]
 
 [workspace.package]
 edition = "2024"
@@ -17,9 +24,10 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 limine = "0.5.0"
 hal = { path = "crates/hal" }
-mm = { path = "crates/mm" }
-sched = { path = "crates/sched" }
-arch_x86_64 = { path = "crates/arch_x86_64" }
+mm = { path = "crates/core/mm" }
+sched = { path = "crates/core/sched" }
+ipc = { path = "crates/core/ipc" }
+arch_x86_64 = { path = "crates/arch/x86_64" }
 
 [profile.release]
 lto = "thin"

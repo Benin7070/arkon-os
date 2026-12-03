@@ -8,8 +8,11 @@ use hal::task::{ScheduleTickHandler, TaskEntry};
 use hal::trap::{FaultHandler, FaultInfo};
 
 use crate::cpu::{halt_forever, read_cr2};
-use crate::gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CODE_SEL, KERNEL_DATA_SEL};
+use crate::gdt::{
+    DOUBLE_FAULT_IST_INDEX, KERNEL_CODE_SEL, KERNEL_DATA_SEL, USER_CODE_SEL, USER_DATA_SEL,
+};
 use crate::pic;
+use crate::syscall::{SYSCALL_TRAP_VECTOR, dispatch_syscall};
 
 const IDT_ENTRIES: usize = 256;
 const GATE_INTERRUPT_64: u8 = 0x8E;
@@ -100,7 +103,7 @@ static FAULT_HANDLER: AtomicUsize = AtomicUsize::new(0);
 static TICK_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 #[unsafe(naked)]
-extern "C" fn common_trap_stub() {
+pub(crate) extern "C" fn common_trap_stub() {
     naked_asm!(
         "push rax",
         "push rbx",
@@ -260,7 +263,7 @@ const fn exception_name(vector: u8) -> &'static str {
 
 extern "C" fn trap_dispatch(frame_rsp: usize) -> usize {
     // SAFETY: `frame_rsp` points to the `TrapFrame` pushed by `common_trap_stub`.
-    let frame = unsafe { &*(frame_rsp as *const TrapFrame) };
+    let frame = unsafe { &mut *(frame_rsp as *mut TrapFrame) };
     let vec = frame.vector as usize;
 
     if vec == 32 {
@@ -274,13 +277,20 @@ extern "C" fn trap_dispatch(frame_rsp: usize) -> usize {
     if vec == YIELD_VECTOR {
         return invoke_tick_handler(frame_rsp, false);
     }
+    if vec as u64 == SYSCALL_TRAP_VECTOR {
+        let ret = dispatch_syscall(frame.rax, frame.rdi, frame.rsi, frame.rdx);
+        frame.rax = ret as u64;
+        return frame_rsp;
+    }
 
     let vector = vec as u8;
     let recoverable = vector == 3;
+    let from_user = (frame.cs & 0x3) == 3;
     let info = FaultInfo {
         vector,
         name: exception_name(vector),
         recoverable,
+        from_user,
         instruction_ptr: frame.rip,
         stack_ptr: frame.rsp,
         error_code: has_error_code(vector).then_some(frame.error_code),
@@ -289,11 +299,16 @@ extern "C" fn trap_dispatch(frame_rsp: usize) -> usize {
     };
 
     let raw_handler = FAULT_HANDLER.load(Ordering::Acquire);
-    if raw_handler != 0 {
+    let override_sp = if raw_handler != 0 {
         let handler: FaultHandler = unsafe { core::mem::transmute(raw_handler) };
-        handler(&info);
-    }
+        handler(&info, frame_rsp)
+    } else {
+        None
+    };
 
+    if let Some(next_sp) = override_sp {
+        return next_sp;
+    }
     if !recoverable {
         halt_forever();
     }
@@ -314,18 +329,8 @@ pub fn register_tick_handler(handler: ScheduleTickHandler) {
     TICK_HANDLER.store(handler as usize, Ordering::Release);
 }
 
-/// Build an initial `TrapFrame` on `stack_top` so `iretq` enters `entry(arg)` with `IF=1`.
-///
-/// # Safety
-/// `stack_top` must be 16-byte aligned and backed by writable memory below it.
-pub unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize) -> usize {
-    let aligned_top = stack_top & !0xF;
-    // Push dummy return address so `rsp % 16 == 8` on entry per SysV ABI.
-    let task_rsp = aligned_top - size_of::<u64>();
-    let frame_sp = task_rsp - size_of::<TrapFrame>();
-
+unsafe fn write_initial_frame(frame_sp: usize, rip: u64, rsp: u64, cs: u16, ss: u16, arg: usize) {
     unsafe {
-        (task_rsp as *mut u64).write(0);
         let frame_ptr = frame_sp as *mut TrapFrame;
         frame_ptr.write(TrapFrame {
             r15: 0,
@@ -345,14 +350,62 @@ pub unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize)
             rax: 0,
             vector: 32,
             error_code: 0,
-            rip: entry as usize as u64,
-            cs: KERNEL_CODE_SEL as u64,
+            rip,
+            cs: cs as u64,
             rflags: RFLAGS_INTERRUPT_ENABLE,
-            rsp: task_rsp as u64,
-            ss: KERNEL_DATA_SEL as u64,
+            rsp,
+            ss: ss as u64,
         });
     }
+}
 
+/// Build an initial `TrapFrame` on `stack_top` so `iretq` enters `entry(arg)` with `IF=1`.
+///
+/// # Safety
+/// `stack_top` must be 16-byte aligned and backed by writable memory below it.
+pub unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize) -> usize {
+    let aligned_top = stack_top & !0xF;
+    // Push dummy return address so `rsp % 16 == 8` on entry per SysV ABI.
+    let task_rsp = aligned_top - size_of::<u64>();
+    let frame_sp = task_rsp - size_of::<TrapFrame>();
+
+    unsafe {
+        (task_rsp as *mut u64).write(0);
+        write_initial_frame(
+            frame_sp,
+            entry as *const () as usize as u64,
+            task_rsp as u64,
+            KERNEL_CODE_SEL,
+            KERNEL_DATA_SEL,
+            arg,
+        );
+    }
+
+    frame_sp
+}
+
+/// Build an initial Ring 3 `TrapFrame` on `kernel_stack_top` targeting `user_entry` / `user_stack_top`.
+///
+/// # Safety
+/// `kernel_stack_top` must be 16-byte aligned and backed by writable kernel stack memory.
+pub unsafe fn prepare_user_stack(
+    kernel_stack_top: usize,
+    user_entry: usize,
+    user_stack_top: usize,
+    arg: usize,
+) -> usize {
+    let aligned_kstack = kernel_stack_top & !0xF;
+    let frame_sp = aligned_kstack - size_of::<TrapFrame>();
+    unsafe {
+        write_initial_frame(
+            frame_sp,
+            user_entry as u64,
+            user_stack_top as u64,
+            USER_CODE_SEL,
+            USER_DATA_SEL,
+            arg,
+        );
+    }
     frame_sp
 }
 

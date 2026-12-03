@@ -9,6 +9,8 @@ pub struct FaultInfo {
     pub name: &'static str,
     /// Whether execution can safely resume after this trap (e.g. breakpoint).
     pub recoverable: bool,
+    /// Whether the fault originated in user privilege mode (Ring 3 / EL0).
+    pub from_user: bool,
     /// Instruction pointer at the time of the fault.
     pub instruction_ptr: u64,
     /// Stack pointer at the time of the fault.
@@ -22,7 +24,11 @@ pub struct FaultInfo {
 }
 
 /// Callback invoked when the CPU raises an exception or trap.
-pub type FaultHandler = fn(&FaultInfo);
+///
+/// If `from_user` is true and `!recoverable`, the handler may terminate the
+/// offending user thread and return the next thread's stack pointer (or `None`
+/// to halt).
+pub type FaultHandler = fn(&FaultInfo, usize) -> Option<usize>;
 
 #[cfg(test)]
 mod tests {
@@ -34,14 +40,16 @@ mod tests {
             vector: 14,
             name: "#PF Page Fault",
             recoverable: false,
-            instruction_ptr: 0xffff_ffff_8000_1234,
-            stack_ptr: 0xffff_8000_0010_0000,
+            from_user: true,
+            instruction_ptr: 0x0000_0000_0040_1234,
+            stack_ptr: 0x0000_0000_0080_1000,
             error_code: Some(0x2),
             fault_addr: Some(0xdead_beef),
             flags: 0x202,
         };
         assert_eq!(info.vector, 14);
         assert!(!info.recoverable);
+        assert!(info.from_user);
         assert_eq!(info.error_code, Some(0x2));
         assert_eq!(info.fault_addr, Some(0xdead_beef));
     }

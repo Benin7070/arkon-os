@@ -39,6 +39,17 @@ pub struct SchedStats {
     pub exited_threads: usize,
 }
 
+/// Output of a scheduling decision returned to the platform trap handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleSwitch {
+    /// Stack pointer of the next thread's trap frame to restore.
+    pub next_sp: usize,
+    /// Domain of the selected thread (used for `CR3` / address-space switching).
+    pub next_domain: DomainId,
+    /// Kernel stack top for Ring 3 -> Ring 0 transitions (`0` for boot/idle threads).
+    pub next_kernel_stack_top: u64,
+}
+
 /// Per-thread execution and accounting record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThreadControlBlock {
@@ -50,6 +61,8 @@ pub struct ThreadControlBlock {
     pub domain: DomainId,
     /// Domain that paid for this thread's kernel stack frames (reimbursed on reap).
     pub owner_domain: DomainId,
+    /// Whether this thread executes in unprivileged user mode (Ring 3 / EL0).
+    pub is_user: bool,
     /// Configured base priority band restored when waking from a block.
     pub base_priority: Priority,
     /// Current effective priority band (may be demoted on CPU-bound quantum exhaustion).
@@ -62,6 +75,8 @@ pub struct ThreadControlBlock {
     pub quantum_left: u8,
     /// Saved architecture trap-frame stack pointer when not running.
     pub saved_sp: usize,
+    /// Top virtual address of this thread's kernel stack (`0` for static/boot stack).
+    pub kernel_stack_top: u64,
     /// Base virtual address of mapped guard + stack region (`0` for static/boot stack).
     pub stack_virt_base: u64,
     /// Number of mapped writable stack frames (excluding guard page).
@@ -100,12 +115,14 @@ impl Scheduler {
             name: "idle",
             domain: DomainId(0),
             owner_domain: DomainId(0),
+            is_user: false,
             base_priority: Priority::Idle,
             priority: Priority::Idle,
             state: ThreadState::Blocked(WaitReason::Event),
             wake_tick: None,
             quantum_left: Priority::Idle.default_quantum(),
             saved_sp: 0,
+            kernel_stack_top: 0,
             stack_virt_base: 0,
             stack_pages: 0,
             ticks: 0,
@@ -117,12 +134,14 @@ impl Scheduler {
             name: "kernel-monitor",
             domain: DomainId(0),
             owner_domain: DomainId(0),
+            is_user: false,
             base_priority: Priority::Interactive,
             priority: Priority::Interactive,
             state: ThreadState::Running,
             wake_tick: None,
             quantum_left: Priority::Interactive.default_quantum(),
             saved_sp: 0,
+            kernel_stack_top: 0,
             stack_virt_base: 0,
             stack_pages: 0,
             ticks: 0,
@@ -167,8 +186,10 @@ impl Scheduler {
         name: &'static str,
         domain: DomainId,
         owner_domain: DomainId,
+        is_user: bool,
         priority: Priority,
         saved_sp: usize,
+        kernel_stack_top: u64,
         stack_virt_base: u64,
         stack_pages: usize,
     ) -> Result<ThreadId, SchedError> {
@@ -185,12 +206,14 @@ impl Scheduler {
             name,
             domain,
             owner_domain,
+            is_user,
             base_priority: priority,
             priority,
             state: ThreadState::Ready,
             wake_tick: None,
             quantum_left: priority.default_quantum(),
             saved_sp,
+            kernel_stack_top,
             stack_virt_base,
             stack_pages,
             ticks: 0,
@@ -284,9 +307,9 @@ impl Scheduler {
 
     /// Preemptive / cooperative trap scheduling step.
     ///
-    /// Saves `current_sp` into the outgoing thread and returns the saved stack pointer
-    /// of the next thread to resume.
-    pub fn schedule_from_trap(&mut self, current_sp: usize, from_timer: bool) -> usize {
+    /// Saves `current_sp` into the outgoing thread and returns the [`ScheduleSwitch`]
+    /// metadata for the next thread to resume.
+    pub fn schedule_from_trap(&mut self, current_sp: usize, from_timer: bool) -> ScheduleSwitch {
         if from_timer {
             self.total_ticks = self.total_ticks.wrapping_add(1);
             self.wake_expired_timers();
@@ -333,7 +356,14 @@ impl Scheduler {
         };
 
         if keep_running {
-            return current_sp;
+            let cur = self.threads[cur_idx]
+                .as_ref()
+                .expect("current thread exists");
+            return ScheduleSwitch {
+                next_sp: current_sp,
+                next_domain: cur.domain,
+                next_kernel_stack_top: cur.kernel_stack_top,
+            };
         }
 
         let chosen = self
@@ -347,7 +377,11 @@ impl Scheduler {
             self.context_switches = self.context_switches.wrapping_add(1);
             self.current = chosen;
         }
-        next.saved_sp
+        ScheduleSwitch {
+            next_sp: next.saved_sp,
+            next_domain: next.domain,
+            next_kernel_stack_top: next.kernel_stack_top,
+        }
     }
 
     /// Copy active thread records into `out` and return populated count.
@@ -475,8 +509,10 @@ mod tests {
                 "bg-worker",
                 DomainId(1),
                 DomainId(0),
+                false,
                 Priority::Background,
                 0x2000,
+                0xE000,
                 0xA000,
                 4,
             )
@@ -484,35 +520,36 @@ mod tests {
 
         // Kernel monitor (`Interactive`) sleeps for 2 ticks -> switches to `bg-worker` (not idle!).
         sched.block_current(WaitReason::Timer, Some(2)).unwrap();
-        let sp = sched.schedule_from_trap(0x1111, false);
-        assert_eq!(sp, 0x2000);
+        let sw = sched.schedule_from_trap(0x1111, false);
+        assert_eq!(sw.next_sp, 0x2000);
+        assert_eq!(sw.next_kernel_stack_top, 0xE000);
         assert_eq!(sched.current_thread().id, bg);
 
         // Tick 1: `bg-worker` stays running (Background quantum = 8 ticks).
-        let sp = sched.schedule_from_trap(0x2100, true);
-        assert_eq!(sp, 0x2100);
+        let sw = sched.schedule_from_trap(0x2100, true);
+        assert_eq!(sw.next_sp, 0x2100);
         assert_eq!(sched.current_thread().id, bg);
 
         // Tick 2: `kernel-monitor` timer expires -> immediately preempts `bg-worker`!
-        let sp = sched.schedule_from_trap(0x2200, true);
-        assert_eq!(sp, 0x1111);
+        let sw = sched.schedule_from_trap(0x2200, true);
+        assert_eq!(sw.next_sp, 0x1111);
         assert_eq!(sched.current_thread().id, ThreadId(1));
 
         // Now block both `kernel-monitor` (Io) and let `bg-worker` exit -> CPU falls back to `idle`!
         sched.block_current(WaitReason::Io, None).unwrap();
-        let sp = sched.schedule_from_trap(0x1222, false);
-        assert_eq!(sp, 0x2200);
+        let sw = sched.schedule_from_trap(0x1222, false);
+        assert_eq!(sw.next_sp, 0x2200);
         assert_eq!(sched.current_thread().id, bg);
 
         sched.mark_current_exited().unwrap();
-        let sp = sched.schedule_from_trap(0x2300, false);
-        assert_eq!(sp, 0x0100);
+        let sw = sched.schedule_from_trap(0x2300, false);
+        assert_eq!(sw.next_sp, 0x0100);
         assert_eq!(sched.current_thread().id, ThreadId(0));
 
         // Wake `kernel-monitor` -> preempts `idle` immediately!
         assert!(sched.wake_thread(ThreadId(1)));
-        let sp = sched.schedule_from_trap(0x0120, true);
-        assert_eq!(sp, 0x1222);
+        let sw = sched.schedule_from_trap(0x0120, true);
+        assert_eq!(sw.next_sp, 0x1222);
         assert_eq!(sched.current_thread().id, ThreadId(1));
 
         let reclaimed = sched.take_exited().unwrap();
@@ -532,8 +569,10 @@ mod tests {
                 "cpu-hog",
                 DomainId(1),
                 DomainId(0),
+                false,
                 Priority::Normal,
                 0x3000,
+                0xF000,
                 0xB000,
                 4,
             )

@@ -20,11 +20,19 @@ name = "hal"
 version = "0.1.0"
 
 [[package]]
+name = "ipc"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [
  "arch_x86_64",
  "hal",
+ "ipc",
  "limine",
  "mm",
  "sched",

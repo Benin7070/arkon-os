@@ -6,14 +6,18 @@
 //! depend only on this crate (and `core`/`alloc`), never on `arch_*` crates.
 
 pub mod addr;
+pub mod ipc;
 pub mod isolation;
 pub mod mem;
 pub mod paging;
+pub mod syscall;
 pub mod task;
 pub mod trap;
 
 use core::fmt;
-use paging::PageMapper;
+use mem::{FrameSource, PhysFrame, PhysMemory};
+use paging::{MapError, PageMapper};
+use syscall::SyscallHandler;
 use task::{ScheduleTickHandler, TaskEntry};
 use trap::FaultHandler;
 
@@ -47,6 +51,45 @@ pub trait Platform {
 
     /// Initialize CPU descriptors and exception/fault handlers.
     fn init_cpu(fault_handler: FaultHandler);
+
+    /// Initialize user-space syscall instruction entry (`LSTAR`/`STAR`/`FMASK` on x86_64).
+    fn init_syscalls(handler: SyscallHandler);
+
+    /// Create an isolated user-domain page-table root sharing only kernel upper-half mappings.
+    fn create_user_address_space<M: PhysMemory>(
+        alloc: &mut impl FrameSource,
+        phys_mem: &M,
+    ) -> Result<PhysFrame, MapError>;
+
+    /// Unmap and reclaim all lower-half user pages and page tables under `root`, plus `root` itself.
+    fn destroy_user_address_space<M: PhysMemory>(
+        root: PhysFrame,
+        phys_mem: &M,
+        free_frame: &mut dyn FnMut(PhysFrame),
+    );
+
+    /// Return the currently active page-table root frame (`CR3` on x86_64).
+    fn current_address_space() -> PhysFrame;
+
+    /// Switch the CPU's active page-table root frame if it differs from current.
+    ///
+    /// # Safety
+    /// `root` must be a valid page-table root containing active kernel upper-half mappings.
+    unsafe fn switch_address_space(root: PhysFrame);
+
+    /// Update the per-CPU kernel stack top used when transitioning from user mode to kernel mode.
+    fn set_kernel_stack_top(stack_top: u64);
+
+    /// Build an initial user-mode (Ring 3 / EL0) trap frame on `kernel_stack_top`.
+    ///
+    /// # Safety
+    /// `kernel_stack_top` must be 16-byte aligned and backed by a valid, writable kernel stack.
+    unsafe fn prepare_user_stack(
+        kernel_stack_top: usize,
+        user_entry: usize,
+        user_stack_top: usize,
+        arg: usize,
+    ) -> usize;
 
     /// Configure the periodic hardware timer at `hz` and register the preemption/yield handler.
     fn init_timer(hz: u32, tick_handler: ScheduleTickHandler);

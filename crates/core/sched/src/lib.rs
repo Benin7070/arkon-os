@@ -9,4 +9,6 @@ pub mod isolation;
 pub mod scheduler;
 
 pub use isolation::{DomainInfo, DomainTable, MAX_DOMAINS};
-pub use scheduler::{MAX_THREADS, SchedError, SchedStats, Scheduler, ThreadControlBlock};
+pub use scheduler::{
+    MAX_THREADS, SchedError, SchedStats, ScheduleSwitch, Scheduler, ThreadControlBlock,
+};

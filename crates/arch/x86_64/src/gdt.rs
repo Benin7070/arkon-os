@@ -66,6 +66,13 @@ static DF_STACK: SyncCell<IstStack> =
 static TSS: SyncCell<Tss> = SyncCell(UnsafeCell::new(Tss::empty()));
 static GDT: SyncCell<GdtTable> = SyncCell(UnsafeCell::new(GdtTable([0; 7])));
 
+/// Update `TSS.rsp[0]` used by the CPU on Ring 3 -> Ring 0 interrupts and faults.
+pub fn set_rsp0(stack_top: u64) {
+    unsafe {
+        (*TSS.0.get()).rsp[0] = stack_top;
+    }
+}
+
 /// Encode a 16-byte 64-bit Available TSS GDT descriptor (`[low, high]`).
 const fn encode_tss_descriptor(base: u64, limit: u32) -> [u64; 2] {
     let limit_low = (limit & 0xFFFF) as u64;

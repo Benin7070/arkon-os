@@ -4,7 +4,7 @@ use hal::addr::{PAGE_SIZE, PhysAddr, VirtAddr};
 use hal::mem::{FrameSource, PhysFrame, PhysMemory};
 use hal::paging::{MapError, PageFlags, PageMapper};
 
-use crate::cpu::{invlpg, read_cr3};
+use crate::cpu::{invlpg, read_cr3, write_cr3};
 
 const ENTRIES_PER_TABLE: usize = 512;
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
@@ -110,6 +110,59 @@ impl ActivePageMapper {
     /// Return the PML4 physical root frame.
     pub const fn root_frame(&self) -> PhysFrame {
         self.root
+    }
+
+    /// Return the currently active CR3 root frame.
+    pub fn current_root() -> PhysFrame {
+        let cr3_phys = PhysAddr::new(read_cr3() & ADDR_MASK);
+        PhysFrame::from_start_address(cr3_phys).expect("CR3 aligned")
+    }
+
+    /// Switch `CR3` if `root` differs from the currently active page-table root.
+    ///
+    /// # Safety
+    /// `root` must point to a valid 4-level PML4 mapping active kernel code and data.
+    pub unsafe fn switch_root(root: PhysFrame) {
+        if Self::current_root() != root {
+            unsafe {
+                write_cr3(root.start_address().as_u64());
+            }
+        }
+    }
+
+    /// Create an isolated user PML4 sharing kernel upper-half (`256..512`) from `template_root`.
+    pub fn create_user_root_from<M: PhysMemory>(
+        template_root: PhysFrame,
+        alloc: &mut impl FrameSource,
+        phys_mem: &M,
+    ) -> Result<PhysFrame, MapError> {
+        let new_root = alloc
+            .alloc_zeroed_frame()
+            .ok_or(MapError::FrameAllocFailed)?;
+        let src_ptr = read_table(phys_mem, template_root.start_address())
+            .ok_or(MapError::TranslationFailed)?;
+        let dst_ptr =
+            read_table(phys_mem, new_root.start_address()).ok_or(MapError::TranslationFailed)?;
+
+        // Share only upper-half kernel entries (256..512); lower-half (0..256) stays empty.
+        for idx in 256..ENTRIES_PER_TABLE {
+            // SAFETY: `idx < 512` and both pointers span 512 * 8 bytes.
+            unsafe {
+                let val = src_ptr.add(idx).read_unaligned();
+                dst_ptr.add(idx).write_unaligned(val);
+            }
+        }
+        Ok(new_root)
+    }
+
+    /// Free all lower-half user frames and page tables (`0..256`) under `root`, plus `root` itself.
+    pub fn destroy_user_root<M: PhysMemory>(
+        root: PhysFrame,
+        phys_mem: &M,
+        free_frame: &mut dyn FnMut(PhysFrame),
+    ) {
+        free_lower_table_level(root.start_address(), 4, phys_mem, free_frame);
+        free_frame(root);
     }
 
     fn walk_to_pt<M: PhysMemory>(
@@ -301,6 +354,35 @@ impl FrameSource for NoFrameSource {
     }
 }
 
+fn free_lower_table_level<M: PhysMemory>(
+    table_phys: PhysAddr,
+    level: u8,
+    phys_mem: &M,
+    free_frame: &mut dyn FnMut(PhysFrame),
+) {
+    let Some(table_ptr) = read_table(phys_mem, table_phys) else {
+        return;
+    };
+    let limit = if level == 4 { 256 } else { ENTRIES_PER_TABLE };
+
+    for idx in 0..limit {
+        // SAFETY: `idx < 512` and `read_table` verified table size.
+        let entry = unsafe { table_ptr.add(idx).read_unaligned() };
+        if (entry & PTE_PRESENT) == 0 {
+            continue;
+        }
+        let child_phys = PhysAddr::new(entry & ADDR_MASK);
+        let Some(child_frame) = PhysFrame::from_start_address(child_phys) else {
+            continue;
+        };
+
+        if level > 1 && (entry & PTE_HUGE) == 0 {
+            free_lower_table_level(child_phys, level - 1, phys_mem, free_frame);
+        }
+        free_frame(child_frame);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -409,5 +491,51 @@ mod tests {
         let unmapped = mapper.unmap_4k(virt, &phys_mem).expect("unmap");
         assert_eq!(unmapped, data_frame);
         assert_eq!(mapper.translate(virt, &phys_mem), None);
+    }
+
+    #[test]
+    fn user_root_shares_kernel_half_and_reclaims_user_half() {
+        let phys_mem = MockPhysMem::new(32);
+        let mut alloc = BumpAlloc {
+            next_frame: 1,
+            limit: 32,
+        };
+        let kernel_root = alloc.alloc_zeroed_frame().unwrap();
+        let mut kernel_mapper = ActivePageMapper::with_root(kernel_root);
+        let k_virt = VirtAddr::new(0xffff_ffff_8000_0000);
+        let k_frame = alloc.alloc_zeroed_frame().unwrap();
+        kernel_mapper
+            .map_4k(
+                k_virt,
+                k_frame,
+                PageFlags::kernel_rx(),
+                &mut alloc,
+                &phys_mem,
+            )
+            .unwrap();
+
+        let user_root =
+            ActivePageMapper::create_user_root_from(kernel_root, &mut alloc, &phys_mem).unwrap();
+        let mut user_mapper = ActivePageMapper::with_root(user_root);
+
+        // User space inherits kernel upper-half mappings.
+        assert_eq!(
+            user_mapper.translate(k_virt, &phys_mem).map(|(p, _)| p),
+            Some(k_frame.start_address())
+        );
+
+        let u_virt = VirtAddr::new(0x0000_0000_0040_0000);
+        let u_frame = alloc.alloc_zeroed_frame().unwrap();
+        user_mapper
+            .map_4k(u_virt, u_frame, PageFlags::user_rx(), &mut alloc, &phys_mem)
+            .unwrap();
+        assert_eq!(kernel_mapper.translate(u_virt, &phys_mem), None);
+
+        let mut freed = Vec::new();
+        ActivePageMapper::destroy_user_root(user_root, &phys_mem, &mut |f| freed.push(f));
+        assert!(freed.contains(&u_frame));
+        assert!(freed.contains(&user_root));
+        assert!(!freed.contains(&k_frame));
+        assert!(!freed.contains(&kernel_root));
     }
 }

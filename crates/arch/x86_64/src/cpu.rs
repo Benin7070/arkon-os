@@ -47,6 +47,43 @@ pub fn read_cr2() -> u64 {
     val
 }
 
+/// Read a Model-Specific Register (`MSR`).
+///
+/// # Safety
+/// Caller must ensure `msr` is a valid architectural MSR on this CPU.
+#[inline]
+pub unsafe fn read_msr(msr: u32) -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!(
+            "rdmsr",
+            in("ecx") msr,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    ((high as u64) << 32) | (low as u64)
+}
+
+/// Write a Model-Specific Register (`MSR`).
+///
+/// # Safety
+/// Caller must ensure `msr` and `val` are valid for the current CPU state.
+#[inline]
+pub unsafe fn write_msr(msr: u32, val: u64) {
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") val as u32,
+            in("edx") (val >> 32) as u32,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
 /// Read the `CR3` top-level page-table physical address register.
 #[inline]
 pub fn read_cr3() -> u64 {
@@ -55,6 +92,17 @@ pub fn read_cr3() -> u64 {
         asm!("mov {val}, cr3", val = out(reg) val, options(nomem, nostack, preserves_flags));
     }
     val
+}
+
+/// Load a new physical PML4 root address into `CR3` (flushing non-global TLB entries).
+///
+/// # Safety
+/// `cr3` must point to a valid 4-level page-table root mapping active kernel code/data.
+#[inline]
+pub unsafe fn write_cr3(cr3: u64) {
+    unsafe {
+        asm!("mov cr3, {val}", val = in(reg) cr3, options(nostack, preserves_flags));
+    }
 }
 
 /// Invalidate the TLB entry for virtual address `virt`.
@@ -70,25 +118,9 @@ pub fn ensure_nxe_enabled() {
     const IA32_EFER: u32 = 0xC000_0080;
     const NXE_BIT: u64 = 1 << 11;
     unsafe {
-        let low: u32;
-        let high: u32;
-        asm!(
-            "rdmsr",
-            in("ecx") IA32_EFER,
-            out("eax") low,
-            out("edx") high,
-            options(nomem, nostack, preserves_flags),
-        );
-        let efer = ((high as u64) << 32) | (low as u64);
+        let efer = read_msr(IA32_EFER);
         if (efer & NXE_BIT) == 0 {
-            let updated = efer | NXE_BIT;
-            asm!(
-                "wrmsr",
-                in("ecx") IA32_EFER,
-                in("eax") updated as u32,
-                in("edx") (updated >> 32) as u32,
-                options(nomem, nostack, preserves_flags),
-            );
+            write_msr(IA32_EFER, efer | NXE_BIT);
         }
     }
 }
