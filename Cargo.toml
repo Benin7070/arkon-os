@@ -5,9 +5,10 @@ members = [
     "kernel",
     "crates/hal",
     "crates/mm",
+    "crates/sched",
     "crates/arch_x86_64",
 ]
-default-members = ["xtask", "crates/hal", "crates/mm"]
+default-members = ["xtask", "crates/hal", "crates/mm", "crates/sched"]
 
 [workspace.package]
 edition = "2024"
@@ -17,6 +18,7 @@ license = "MIT OR Apache-2.0"
 limine = "0.5.0"
 hal = { path = "crates/hal" }
 mm = { path = "crates/mm" }
+sched = { path = "crates/sched" }
 arch_x86_64 = { path = "crates/arch_x86_64" }
 
 [profile.release]

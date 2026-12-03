@@ -10,7 +10,7 @@ const LIMINE_REPO: &str = "https://github.com/limine-bootloader/limine.git";
 const LIMINE_BRANCH: &str = "v11.x-binary";
 
 /// Architecture-independent crates that must build on every target and pass host tests.
-const CORE_CRATES: &[&str] = &["hal", "mm"];
+const CORE_CRATES: &[&str] = &["hal", "mm", "sched"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arch {

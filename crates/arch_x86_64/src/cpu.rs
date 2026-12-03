@@ -13,6 +13,17 @@ pub unsafe fn outb(port: u16, val: u8) {
     }
 }
 
+/// Write a 16-bit word to an x86 I/O port.
+///
+/// # Safety
+/// Caller must ensure `port` is a valid I/O port for the current privilege level.
+#[inline]
+pub unsafe fn outw(port: u16, val: u16) {
+    unsafe {
+        asm!("out dx, ax", in("dx") port, in("ax") val, options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// Read a byte from an x86 I/O port.
 ///
 /// # Safety
@@ -96,6 +107,62 @@ pub fn invalid_opcode() -> ! {
     unsafe {
         asm!("ud2", options(noreturn, nomem, nostack));
     }
+}
+
+/// Enable maskable hardware interrupts (`sti`).
+#[inline]
+pub fn enable_interrupts() {
+    unsafe {
+        asm!("sti", options(nomem, nostack));
+    }
+}
+
+/// Disable maskable hardware interrupts (`cli`).
+#[inline]
+pub fn disable_interrupts() {
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+    }
+}
+
+/// Return `true` if `RFLAGS.IF` is currently set.
+#[inline]
+pub fn interrupts_enabled() -> bool {
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq; pop {rflags}", rflags = out(reg) rflags, options(nomem, preserves_flags));
+    }
+    (rflags & (1 << 9)) != 0
+}
+
+/// Trigger a cooperative yield software interrupt (`int 0x80`).
+#[inline]
+pub fn yield_now() {
+    unsafe {
+        asm!("int 0x80", options(nomem, nostack));
+    }
+}
+
+/// Wait efficiently for the next interrupt (`hlt`).
+#[inline]
+pub fn wait_for_interrupt() {
+    unsafe {
+        asm!("hlt", options(nomem, nostack, preserves_flags));
+    }
+}
+
+/// Attempt ACPI/QEMU poweroff (`q35`, `i440fx`, `bochs`), falling back to `halt_forever`.
+pub fn shutdown() -> ! {
+    disable_interrupts();
+    unsafe {
+        // QEMU Q35 (ICH9 PM1a_CNT)
+        outw(0x604, 0x2000);
+        // QEMU i440fx (PIIX4 PM1a_CNT)
+        outw(0xB004, 0x2000);
+        // Bochs / legacy QEMU ACPI shutdown
+        outw(0x4004, 0x3400);
+    }
+    halt_forever()
 }
 
 /// Disable interrupts and halt the CPU indefinitely.

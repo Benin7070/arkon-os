@@ -6,9 +6,12 @@ pub mod cpu;
 pub mod gdt;
 pub mod idt;
 pub mod paging;
+pub mod pic;
+pub mod pit;
 pub mod serial;
 
 use hal::Platform;
+use hal::task::{ScheduleTickHandler, TaskEntry};
 use hal::trap::FaultHandler;
 use paging::ActivePageMapper;
 use serial::Com1;
@@ -38,12 +41,46 @@ impl Platform for X86_64 {
         idt::init(fault_handler);
     }
 
+    fn init_timer(hz: u32, tick_handler: ScheduleTickHandler) {
+        idt::register_tick_handler(tick_handler);
+        pic::init();
+        pit::init(hz);
+    }
+
+    unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize) -> usize {
+        unsafe { idt::prepare_task_stack(stack_top, entry, arg) }
+    }
+
+    fn yield_now() {
+        cpu::yield_now();
+    }
+
+    fn enable_interrupts() {
+        cpu::enable_interrupts();
+    }
+
+    fn disable_interrupts() {
+        cpu::disable_interrupts();
+    }
+
+    fn interrupts_enabled() -> bool {
+        cpu::interrupts_enabled()
+    }
+
     fn trigger_breakpoint() {
         cpu::breakpoint();
     }
 
     fn trigger_invalid_opcode() -> ! {
         cpu::invalid_opcode()
+    }
+
+    fn wait_for_interrupt() {
+        cpu::wait_for_interrupt();
+    }
+
+    fn shutdown() -> ! {
+        cpu::shutdown()
     }
 
     fn halt_forever() -> ! {

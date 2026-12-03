@@ -27,6 +27,7 @@ dependencies = [
  "hal",
  "limine",
  "mm",
+ "sched",
 ]
 
 [[package]]
@@ -40,6 +41,13 @@ dependencies = [
 
 [[package]]
 name = "mm"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
+name = "sched"
 version = "0.1.0"
 dependencies = [
  "hal",

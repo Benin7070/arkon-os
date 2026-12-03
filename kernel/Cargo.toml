@@ -8,6 +8,7 @@ license.workspace = true
 hal.workspace = true
 limine.workspace = true
 mm.workspace = true
+sched.workspace = true
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 arch_x86_64.workspace = true

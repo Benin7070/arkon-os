@@ -1,16 +1,20 @@
-//! `x86_64` Interrupt Descriptor Table (IDT) and CPU exception dispatch.
+//! `x86_64` Interrupt Descriptor Table (IDT), exception dispatch, and IRQ/yield trapping.
 
 use core::arch::{asm, naked_asm};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use hal::task::{ScheduleTickHandler, TaskEntry};
 use hal::trap::{FaultHandler, FaultInfo};
 
 use crate::cpu::{halt_forever, read_cr2};
-use crate::gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CODE_SEL};
+use crate::gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CODE_SEL, KERNEL_DATA_SEL};
+use crate::pic;
 
 const IDT_ENTRIES: usize = 256;
 const GATE_INTERRUPT_64: u8 = 0x8E;
+const YIELD_VECTOR: usize = 0x80;
+const RFLAGS_INTERRUPT_ENABLE: u64 = 0x202;
 
 struct SyncCell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for SyncCell<T> {}
@@ -93,9 +97,10 @@ static IDT: SyncCell<IdtTable> = SyncCell(UnsafeCell::new(IdtTable(
     [IdtEntry::missing(); IDT_ENTRIES],
 )));
 static FAULT_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static TICK_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 #[unsafe(naked)]
-extern "C" fn common_exception_stub() {
+extern "C" fn common_trap_stub() {
     naked_asm!(
         "push rax",
         "push rbx",
@@ -116,7 +121,7 @@ extern "C" fn common_exception_stub() {
         "mov rbp, rsp",
         "and rsp, -16",
         "call {dispatch}",
-        "mov rsp, rbp",
+        "mov rsp, rax",
         "pop r15",
         "pop r14",
         "pop r13",
@@ -134,11 +139,11 @@ extern "C" fn common_exception_stub() {
         "pop rax",
         "add rsp, 16",
         "iretq",
-        dispatch = sym exception_dispatch,
+        dispatch = sym trap_dispatch,
     );
 }
 
-macro_rules! exception_no_err {
+macro_rules! trap_no_err {
     ($name:ident, $vec:expr) => {
         #[unsafe(naked)]
         extern "C" fn $name() {
@@ -147,13 +152,13 @@ macro_rules! exception_no_err {
                 "push {vec}",
                 "jmp {common}",
                 vec = const $vec,
-                common = sym common_exception_stub,
+                common = sym common_trap_stub,
             );
         }
     };
 }
 
-macro_rules! exception_with_err {
+macro_rules! trap_with_err {
     ($name:ident, $vec:expr) => {
         #[unsafe(naked)]
         extern "C" fn $name() {
@@ -161,44 +166,63 @@ macro_rules! exception_with_err {
                 "push {vec}",
                 "jmp {common}",
                 vec = const $vec,
-                common = sym common_exception_stub,
+                common = sym common_trap_stub,
             );
         }
     };
 }
 
-exception_no_err!(exc_0, 0);
-exception_no_err!(exc_1, 1);
-exception_no_err!(exc_2, 2);
-exception_no_err!(exc_3, 3);
-exception_no_err!(exc_4, 4);
-exception_no_err!(exc_5, 5);
-exception_no_err!(exc_6, 6);
-exception_no_err!(exc_7, 7);
-exception_with_err!(exc_8, 8);
-exception_no_err!(exc_9, 9);
-exception_with_err!(exc_10, 10);
-exception_with_err!(exc_11, 11);
-exception_with_err!(exc_12, 12);
-exception_with_err!(exc_13, 13);
-exception_with_err!(exc_14, 14);
-exception_no_err!(exc_15, 15);
-exception_no_err!(exc_16, 16);
-exception_with_err!(exc_17, 17);
-exception_no_err!(exc_18, 18);
-exception_no_err!(exc_19, 19);
-exception_no_err!(exc_20, 20);
-exception_with_err!(exc_21, 21);
-exception_no_err!(exc_22, 22);
-exception_no_err!(exc_23, 23);
-exception_no_err!(exc_24, 24);
-exception_no_err!(exc_25, 25);
-exception_no_err!(exc_26, 26);
-exception_no_err!(exc_27, 27);
-exception_no_err!(exc_28, 28);
-exception_with_err!(exc_29, 29);
-exception_with_err!(exc_30, 30);
-exception_no_err!(exc_31, 31);
+trap_no_err!(exc_0, 0);
+trap_no_err!(exc_1, 1);
+trap_no_err!(exc_2, 2);
+trap_no_err!(exc_3, 3);
+trap_no_err!(exc_4, 4);
+trap_no_err!(exc_5, 5);
+trap_no_err!(exc_6, 6);
+trap_no_err!(exc_7, 7);
+trap_with_err!(exc_8, 8);
+trap_no_err!(exc_9, 9);
+trap_with_err!(exc_10, 10);
+trap_with_err!(exc_11, 11);
+trap_with_err!(exc_12, 12);
+trap_with_err!(exc_13, 13);
+trap_with_err!(exc_14, 14);
+trap_no_err!(exc_15, 15);
+trap_no_err!(exc_16, 16);
+trap_with_err!(exc_17, 17);
+trap_no_err!(exc_18, 18);
+trap_no_err!(exc_19, 19);
+trap_no_err!(exc_20, 20);
+trap_with_err!(exc_21, 21);
+trap_no_err!(exc_22, 22);
+trap_no_err!(exc_23, 23);
+trap_no_err!(exc_24, 24);
+trap_no_err!(exc_25, 25);
+trap_no_err!(exc_26, 26);
+trap_no_err!(exc_27, 27);
+trap_no_err!(exc_28, 28);
+trap_with_err!(exc_29, 29);
+trap_with_err!(exc_30, 30);
+trap_no_err!(exc_31, 31);
+
+trap_no_err!(irq_0, 32);
+trap_no_err!(irq_1, 33);
+trap_no_err!(irq_2, 34);
+trap_no_err!(irq_3, 35);
+trap_no_err!(irq_4, 36);
+trap_no_err!(irq_5, 37);
+trap_no_err!(irq_6, 38);
+trap_no_err!(irq_7, 39);
+trap_no_err!(irq_8, 40);
+trap_no_err!(irq_9, 41);
+trap_no_err!(irq_10, 42);
+trap_no_err!(irq_11, 43);
+trap_no_err!(irq_12, 44);
+trap_no_err!(irq_13, 45);
+trap_no_err!(irq_14, 46);
+trap_no_err!(irq_15, 47);
+
+trap_no_err!(yield_trap, 0x80);
 
 const fn has_error_code(vector: u8) -> bool {
     matches!(vector, 8 | 10 | 11 | 12 | 13 | 14 | 17 | 21 | 29 | 30)
@@ -234,8 +258,24 @@ const fn exception_name(vector: u8) -> &'static str {
     }
 }
 
-extern "C" fn exception_dispatch(frame: &TrapFrame) {
-    let vector = frame.vector as u8;
+extern "C" fn trap_dispatch(frame_rsp: usize) -> usize {
+    // SAFETY: `frame_rsp` points to the `TrapFrame` pushed by `common_trap_stub`.
+    let frame = unsafe { &*(frame_rsp as *const TrapFrame) };
+    let vec = frame.vector as usize;
+
+    if vec == 32 {
+        pic::send_eoi(0);
+        return invoke_tick_handler(frame_rsp, true);
+    }
+    if (33..=47).contains(&vec) {
+        pic::send_eoi((vec - 32) as u8);
+        return frame_rsp;
+    }
+    if vec == YIELD_VECTOR {
+        return invoke_tick_handler(frame_rsp, false);
+    }
+
+    let vector = vec as u8;
     let recoverable = vector == 3;
     let info = FaultInfo {
         vector,
@@ -257,29 +297,117 @@ extern "C" fn exception_dispatch(frame: &TrapFrame) {
     if !recoverable {
         halt_forever();
     }
+    frame_rsp
 }
 
-/// Install the 32 CPU exception gates, register `fault_handler`, and load `IDTR`.
+fn invoke_tick_handler(frame_rsp: usize, from_timer: bool) -> usize {
+    let raw = TICK_HANDLER.load(Ordering::Acquire);
+    if raw == 0 {
+        return frame_rsp;
+    }
+    let handler: ScheduleTickHandler = unsafe { core::mem::transmute(raw) };
+    handler(frame_rsp, from_timer)
+}
+
+/// Register the preemptive/yield context-switch callback.
+pub fn register_tick_handler(handler: ScheduleTickHandler) {
+    TICK_HANDLER.store(handler as usize, Ordering::Release);
+}
+
+/// Build an initial `TrapFrame` on `stack_top` so `iretq` enters `entry(arg)` with `IF=1`.
+///
+/// # Safety
+/// `stack_top` must be 16-byte aligned and backed by writable memory below it.
+pub unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize) -> usize {
+    let aligned_top = stack_top & !0xF;
+    // Push dummy return address so `rsp % 16 == 8` on entry per SysV ABI.
+    let task_rsp = aligned_top - size_of::<u64>();
+    let frame_sp = task_rsp - size_of::<TrapFrame>();
+
+    unsafe {
+        (task_rsp as *mut u64).write(0);
+        let frame_ptr = frame_sp as *mut TrapFrame;
+        frame_ptr.write(TrapFrame {
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rbp: 0,
+            rdi: arg as u64,
+            rsi: 0,
+            rdx: 0,
+            rcx: 0,
+            rbx: 0,
+            rax: 0,
+            vector: 32,
+            error_code: 0,
+            rip: entry as usize as u64,
+            cs: KERNEL_CODE_SEL as u64,
+            rflags: RFLAGS_INTERRUPT_ENABLE,
+            rsp: task_rsp as u64,
+            ss: KERNEL_DATA_SEL as u64,
+        });
+    }
+
+    frame_sp
+}
+
+/// Install exception, PIC IRQ (`32..=47`), and yield (`0x80`) gates and load `IDTR`.
 pub fn init(fault_handler: FaultHandler) {
     FAULT_HANDLER.store(fault_handler as usize, Ordering::Release);
 
-    let stubs: [extern "C" fn(); 32] = [
+    let exc_stubs: [extern "C" fn(); 32] = [
         exc_0, exc_1, exc_2, exc_3, exc_4, exc_5, exc_6, exc_7, exc_8, exc_9, exc_10, exc_11,
         exc_12, exc_13, exc_14, exc_15, exc_16, exc_17, exc_18, exc_19, exc_20, exc_21, exc_22,
         exc_23, exc_24, exc_25, exc_26, exc_27, exc_28, exc_29, exc_30, exc_31,
     ];
+    let irq_stubs: [extern "C" fn(); 16] = [
+        irq_0, irq_1, irq_2, irq_3, irq_4, irq_5, irq_6, irq_7, irq_8, irq_9, irq_10, irq_11,
+        irq_12, irq_13, irq_14, irq_15,
+    ];
 
     unsafe {
         let idt = &mut *IDT.0.get();
-        for (vec, stub) in stubs.into_iter().enumerate() {
+        for (vec, stub) in exc_stubs.into_iter().enumerate() {
             let ist = if vec == 8 { DOUBLE_FAULT_IST_INDEX } else { 0 };
             idt.0[vec] = IdtEntry::new(stub as *const () as usize, ist);
         }
+        for (irq, stub) in irq_stubs.into_iter().enumerate() {
+            idt.0[32 + irq] = IdtEntry::new(stub as *const () as usize, 0);
+        }
+        idt.0[YIELD_VECTOR] = IdtEntry::new(yield_trap as *const () as usize, 0);
 
         let idtr = DescriptorTablePointer {
             limit: (size_of::<IdtTable>() - 1) as u16,
             base: IDT.0.get() as u64,
         };
         asm!("lidt [{idtr}]", idtr = in(reg) &idtr, options(readonly, nostack, preserves_flags));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn dummy_entry(_arg: usize) -> ! {
+        panic!("dummy entry")
+    }
+
+    #[test]
+    fn prepares_sysv_aligned_task_trap_frame() {
+        let mut stack = [0u64; 256];
+        let top = unsafe { stack.as_mut_ptr().add(256) as usize } & !0xF;
+        let frame_sp = unsafe { prepare_task_stack(top, dummy_entry, 0x42) };
+        let frame = unsafe { &*(frame_sp as *const TrapFrame) };
+        assert_eq!(frame.rdi, 0x42);
+        assert_eq!(frame.rip, dummy_entry as *const () as usize as u64);
+        assert_eq!(frame.cs, KERNEL_CODE_SEL as u64);
+        assert_eq!(frame.ss, KERNEL_DATA_SEL as u64);
+        assert_eq!(frame.rflags, RFLAGS_INTERRUPT_ENABLE);
+        assert_eq!(frame.rsp % 16, 8);
     }
 }

@@ -6,12 +6,15 @@
 //! depend only on this crate (and `core`/`alloc`), never on `arch_*` crates.
 
 pub mod addr;
+pub mod isolation;
 pub mod mem;
 pub mod paging;
+pub mod task;
 pub mod trap;
 
 use core::fmt;
 use paging::PageMapper;
+use task::{ScheduleTickHandler, TaskEntry};
 use trap::FaultHandler;
 
 /// Basic early serial/text output and input interface implemented per architecture.
@@ -45,6 +48,40 @@ pub trait Platform {
     /// Initialize CPU descriptors and exception/fault handlers.
     fn init_cpu(fault_handler: FaultHandler);
 
+    /// Configure the periodic hardware timer at `hz` and register the preemption/yield handler.
+    fn init_timer(hz: u32, tick_handler: ScheduleTickHandler);
+
+    /// Build an initial interrupt/exception frame at `stack_top` for `entry(arg)` and return the new stack pointer.
+    ///
+    /// # Safety
+    /// `stack_top` must be 16-byte aligned and backed by a valid, writable kernel stack.
+    unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize) -> usize;
+
+    /// Trigger a cooperative context-switch trap (`yield`).
+    fn yield_now();
+
+    /// Enable maskable hardware interrupts.
+    fn enable_interrupts();
+
+    /// Disable maskable hardware interrupts.
+    fn disable_interrupts();
+
+    /// Return whether maskable hardware interrupts are currently enabled.
+    fn interrupts_enabled() -> bool;
+
+    /// Execute `f` with interrupts disabled, restoring the previous interrupt state afterward.
+    fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+        let was_enabled = Self::interrupts_enabled();
+        if was_enabled {
+            Self::disable_interrupts();
+        }
+        let res = f();
+        if was_enabled {
+            Self::enable_interrupts();
+        }
+        res
+    }
+
     /// Trigger a recoverable debug/breakpoint trap for verifying trap handling.
     fn trigger_breakpoint();
 
@@ -54,6 +91,16 @@ pub trait Platform {
     /// Hint to the CPU that we are inside a busy-wait/polling loop.
     fn cpu_relax() {
         core::hint::spin_loop();
+    }
+
+    /// Wait efficiently until the next interrupt arrives.
+    fn wait_for_interrupt() {
+        Self::cpu_relax();
+    }
+
+    /// Attempt to power off the machine/VM cleanly, falling back to [`Self::halt_forever`].
+    fn shutdown() -> ! {
+        Self::halt_forever()
     }
 
     /// Halt the current CPU permanently.

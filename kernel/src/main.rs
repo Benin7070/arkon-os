@@ -4,14 +4,14 @@
 extern crate alloc;
 
 mod boot_info;
+mod runtime;
 mod shell;
 
-use core::fmt::Write;
+use hal::Platform;
 use hal::addr::{PhysAddr, VirtAddr};
 use hal::mem::{HhdmPhysMemory, MemoryKind, MemoryRegion, MemorySummary};
 use hal::paging::PageMapper;
 use hal::trap::FaultInfo;
-use hal::{EarlyConsole, Platform};
 use limine::BaseRevision;
 use limine::request::{
     BootloaderInfoRequest, ExecutableAddressRequest, HhdmRequest, MemoryMapRequest,
@@ -21,7 +21,7 @@ use mm::{FrameAllocator, LockedHeap, map_heap_region};
 use shell::SystemSnapshot;
 
 #[cfg(target_arch = "x86_64")]
-type CurrentPlatform = arch_x86_64::X86_64;
+pub type CurrentPlatform = arch_x86_64::X86_64;
 
 const MAX_BOOT_REGIONS: usize = 128;
 const KERNEL_HEAP_START: u64 = 0xffff_ff80_0000_0000;
@@ -64,27 +64,29 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    let mut console = CurrentPlatform::console();
-    let _ = writeln!(console, "[panic] {info}");
+    CurrentPlatform::disable_interrupts();
+    kprintln!("[panic] {info}");
     CurrentPlatform::halt_forever();
 }
 
-fn handle_cpu_fault<P: Platform>(info: &FaultInfo) {
-    let mut console = P::console();
+fn handle_cpu_fault(info: &FaultInfo) {
     let kind = if info.recoverable { "trap" } else { "fault" };
-    let _ = writeln!(
-        console,
+    kprintln!(
         "\n[{kind}] vec={} ({}) rip={:#018x} rsp={:#018x} flags={:#x}",
-        info.vector, info.name, info.instruction_ptr, info.stack_ptr, info.flags
+        info.vector,
+        info.name,
+        info.instruction_ptr,
+        info.stack_ptr,
+        info.flags
     );
     if let Some(err) = info.error_code {
-        let _ = writeln!(console, "[{kind}] error_code={err:#x}");
+        kprintln!("[{kind}] error_code={err:#x}");
     }
     if let Some(addr) = info.fault_addr {
-        let _ = writeln!(console, "[{kind}] fault_addr={addr:#018x}");
+        kprintln!("[{kind}] fault_addr={addr:#018x}");
     }
     if !info.recoverable {
-        let _ = writeln!(console, "[{kind}] fatal CPU exception; halting");
+        kprintln!("[{kind}] fatal CPU exception; halting");
     }
 }
 
@@ -105,14 +107,9 @@ fn collect_memory_regions(
     (count, summary)
 }
 
-fn log_memory_map<C: EarlyConsole>(
-    console: &mut C,
-    regions: &[MemoryRegion],
-    summary: &MemorySummary,
-) {
+fn log_memory_map(regions: &[MemoryRegion], summary: &MemorySummary) {
     for region in regions {
-        let _ = writeln!(
-            console,
+        kprintln!(
             "[mem]  {:#012x}..{:#012x} ({:>8} KiB) {}",
             region.base.as_u64(),
             region.end().as_u64(),
@@ -121,8 +118,7 @@ fn log_memory_map<C: EarlyConsole>(
         );
     }
 
-    let _ = writeln!(
-        console,
+    kprintln!(
         "[mem] summary: regions={} usable={} KiB reclaimable={} KiB kernel={} KiB reserved={} KiB max_phys={:#x}",
         summary.region_count,
         summary.usable_bytes / 1024,
@@ -133,10 +129,9 @@ fn log_memory_map<C: EarlyConsole>(
     );
 }
 
-fn kernel_main<P: Platform>() -> ! {
-    let mut console = P::console();
-    console.init();
-    P::init_cpu(handle_cpu_fault::<P>);
+fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() -> ! {
+    runtime::init_console();
+    P::init_cpu(handle_cpu_fault);
 
     let bootloader = BOOTLOADER_INFO.get_response();
     let hhdm = HHDM_REQUEST.get_response().map(boot_info::convert_hhdm);
@@ -167,106 +162,103 @@ fn kernel_main<P: Platform>() -> ! {
         mem_summary,
     };
 
-    let _ = writeln!(
-        console,
+    kprintln!(
         "[boot] arkon-os kernel reached _start ({})",
         snapshot.arch_name
     );
-    let _ = writeln!(
-        console,
-        "[cpu]  descriptors and exception handlers initialized"
-    );
-    let _ = writeln!(
-        console,
+    kprintln!("[cpu]  descriptors and exception handlers initialized");
+    kprintln!(
         "[boot] limine base revision supported: {}",
         snapshot.limine_supported
     );
     if let (Some(name), Some(ver)) = (snapshot.bootloader_name, snapshot.bootloader_version) {
-        let _ = writeln!(console, "[boot] bootloader: {name} {ver}");
+        kprintln!("[boot] bootloader: {name} {ver}");
     }
     if let Some(hhdm_off) = snapshot.hhdm {
-        let _ = writeln!(console, "[boot] hhdm offset: {:#018x}", hhdm_off.as_u64());
+        kprintln!("[boot] hhdm offset: {:#018x}", hhdm_off.as_u64());
     }
     if let Some(bases) = snapshot.kernel_bases {
-        let _ = writeln!(
-            console,
+        kprintln!(
             "[boot] kernel bases: phys={:#012x} virt={:#018x}",
             bases.phys_base.as_u64(),
             bases.virt_base.as_u64()
         );
     }
 
-    log_memory_map(&mut console, regions, &snapshot.mem_summary);
-
-    let mut frame_alloc = match hhdm {
-        Some(hhdm_off) => match FrameAllocator::init(HhdmPhysMemory(hhdm_off), regions) {
-            Ok(alloc) => {
-                let fs = alloc.stats();
-                let _ = writeln!(
-                    console,
-                    "[mm]   frame allocator ready: total={} free={} used={} metadata={} B",
-                    fs.total_frames, fs.free_frames, fs.allocated_frames, fs.metadata_bytes
-                );
-                Some(alloc)
-            }
-            Err(err) => {
-                let _ = writeln!(console, "[err]  frame allocator init failed: {err:?}");
-                None
-            }
-        },
-        None => {
-            let _ = writeln!(console, "[warn] skipping frame allocator (missing HHDM)");
-            None
-        }
-    };
+    log_memory_map(regions, &snapshot.mem_summary);
 
     let mut mapper = P::active_page_mapper();
-    if let (Some(hhdm_off), Some(bases)) = (hhdm, snapshot.kernel_bases) {
+    if let Some(hhdm_off) = hhdm {
         let phys_mem = HhdmPhysMemory(hhdm_off);
-        if let Some((translated_phys, flags)) = mapper.translate(bases.virt_base, &phys_mem) {
-            let _ = writeln!(
-                console,
+        if let Some(bases) = snapshot.kernel_bases
+            && let Some((translated_phys, flags)) = mapper.translate(bases.virt_base, &phys_mem)
+        {
+            kprintln!(
                 "[vmm]  verified kernel mapping: virt={:#018x} -> phys={:#012x} (exec={})",
                 bases.virt_base.as_u64(),
                 translated_phys.as_u64(),
                 flags.contains(hal::paging::PageFlags::EXECUTE)
             );
         }
-    }
 
-    if let (Some(hhdm_off), Some(alloc)) = (hhdm, frame_alloc.as_mut()) {
-        let phys_mem = HhdmPhysMemory(hhdm_off);
-        let heap_virt = VirtAddr::new(KERNEL_HEAP_START);
-        match map_heap_region(&mut mapper, alloc, &phys_mem, heap_virt, KERNEL_HEAP_PAGES) {
-            Ok(heap_bytes) => {
-                // SAFETY: `heap_virt..heap_virt+heap_bytes` was just mapped RW and zeroed.
-                unsafe {
-                    KERNEL_HEAP.init(heap_virt.as_u64() as *mut u8, heap_bytes);
-                }
-                let hs = KERNEL_HEAP.stats();
-                let _ = writeln!(
-                    console,
-                    "[heap] initialized at {:#018x} ({} KiB, free_blocks={})",
-                    KERNEL_HEAP_START,
-                    hs.total_bytes / 1024,
-                    hs.free_blocks
+        match FrameAllocator::init(phys_mem, regions) {
+            Ok(mut alloc) => {
+                let fs = alloc.stats();
+                kprintln!(
+                    "[mm]   frame allocator ready: total={} free={} used={} metadata={} B",
+                    fs.total_frames,
+                    fs.free_frames,
+                    fs.allocated_frames,
+                    fs.metadata_bytes
                 );
+
+                let heap_virt = VirtAddr::new(KERNEL_HEAP_START);
+                match map_heap_region(
+                    &mut mapper,
+                    &mut alloc,
+                    &phys_mem,
+                    heap_virt,
+                    KERNEL_HEAP_PAGES,
+                ) {
+                    Ok(heap_bytes) => {
+                        // SAFETY: `heap_virt..heap_virt+heap_bytes` was just mapped RW and zeroed.
+                        unsafe {
+                            KERNEL_HEAP.init(heap_virt.as_u64() as *mut u8, heap_bytes);
+                        }
+                        let hs = KERNEL_HEAP.stats();
+                        kprintln!(
+                            "[heap] initialized at {:#018x} ({} KiB, free_blocks={})",
+                            KERNEL_HEAP_START,
+                            hs.total_bytes / 1024,
+                            hs.free_blocks
+                        );
+                    }
+                    Err(err) => {
+                        kprintln!("[err]  kernel heap mapping failed: {err:?}");
+                    }
+                }
+
+                runtime::init_memory(hhdm_off, alloc, mapper);
             }
             Err(err) => {
-                let _ = writeln!(console, "[err]  kernel heap mapping failed: {err:?}");
+                kprintln!("[err]  frame allocator init failed: {err:?}");
             }
         }
+    } else {
+        kprintln!("[warn] skipping memory runtime (missing HHDM)");
     }
 
-    shell::run_monitor::<P, _>(
-        &mut console,
-        &snapshot,
-        frame_alloc.as_mut(),
-        Some(&mut mapper),
-        |c| {
-            log_memory_map(c, regions, &snapshot.mem_summary);
-        },
-    )
+    runtime::init_idle_thread();
+    P::init_timer(runtime::TIMER_HZ, runtime::on_schedule_trap);
+    P::enable_interrupts();
+    kprintln!(
+        "[sched] 4-band O(1) thread scheduler ({} Hz) and isolation domains enabled",
+        runtime::TIMER_HZ
+    );
+
+    shell::run_monitor::<P, _>(&snapshot, || {
+        log_memory_map(regions, &snapshot.mem_summary);
+    })
 }
 
 #[unsafe(no_mangle)]
