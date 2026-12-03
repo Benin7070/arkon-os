@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "xtask",
+    "kernel",
+    "crates/hal",
+    "crates/arch_x86_64",
+]
+default-members = ["xtask", "crates/hal"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+limine = "0.5.0"
+hal = { path = "crates/hal" }
+arch_x86_64 = { path = "crates/arch_x86_64" }
+
+[profile.release]
+lto = "thin"

@@ -1,0 +1,12 @@
+[package]
+name = "kernel"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hal.workspace = true
+limine.workspace = true
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+arch_x86_64.workspace = true
