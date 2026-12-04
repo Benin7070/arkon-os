@@ -16,6 +16,10 @@ pub enum Cap {
     SysAdmin = 1 << 4,
     /// Send/receive capability-scoped IPC messages.
     Ipc = 1 << 5,
+    /// Read files and list directories via the VFS.
+    FsRead = 1 << 6,
+    /// Create, write, or unlink files via the VFS.
+    FsWrite = 1 << 7,
 }
 
 /// Bitmask of capabilities granted to an isolation domain.
@@ -42,7 +46,9 @@ impl CapSet {
                 | (Cap::TaskControl as u32)
                 | (Cap::TelemetryRead as u32)
                 | (Cap::SysAdmin as u32)
-                | (Cap::Ipc as u32),
+                | (Cap::Ipc as u32)
+                | (Cap::FsRead as u32)
+                | (Cap::FsWrite as u32),
         )
     }
 

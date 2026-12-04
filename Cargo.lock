@@ -27,6 +27,13 @@ name = "fb_console"
 version = "0.1.0"
 
 [[package]]
+name = "fs"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
 name = "hal"
 version = "0.1.0"
 
@@ -44,6 +51,7 @@ dependencies = [
  "arch_x86_64",
  "elf",
  "fb_console",
+ "fs",
  "hal",
  "ipc",
  "limine",

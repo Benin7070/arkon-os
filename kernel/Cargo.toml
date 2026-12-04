@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 elf.workspace = true
 fb_console.workspace = true
+fs.workspace = true
 hal.workspace = true
 ipc.workspace = true
 limine.workspace = true

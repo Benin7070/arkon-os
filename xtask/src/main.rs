@@ -18,6 +18,7 @@ const CORE_CRATES: &[&str] = &[
     "sched",
     "ipc",
     "elf",
+    "fs",
     "pci",
     "fb_console",
     "virtio_blk",

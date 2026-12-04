@@ -52,6 +52,20 @@ pub fn count_files(archive: &[u8]) -> usize {
     count
 }
 
+/// Return the `(name, byte_len)` of entry `index` inside the registered boot initrd.
+pub fn entry_at(index: usize) -> Option<(&'static str, usize)> {
+    let archive = get()?;
+    let mut seen = 0usize;
+    let mut found = None;
+    for_each_file(archive, |name, data| {
+        if seen == index && found.is_none() {
+            found = Some((name, data.len()));
+        }
+        seen += 1;
+    });
+    found
+}
+
 pub fn for_each_file<'a>(archive: &'a [u8], mut f: impl FnMut(&'a str, &'a [u8])) {
     let mut offset = 0usize;
     while offset.saturating_add(BLOCK_SIZE) <= archive.len() {

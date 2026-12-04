@@ -7,6 +7,7 @@ members = [
     "apps/init",
     "apps/echo_srv",
     "apps/echo_cli",
+    "apps/fstest",
 ]
 
 [workspace.package]

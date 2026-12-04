@@ -52,6 +52,7 @@ pub fn init(hhdm: Option<HhdmOffset>) {
         }
 
         PCI_REG.with(|slot| *slot = reg);
+        crate::fs_rt::init();
     }
 }
 
@@ -118,7 +119,15 @@ pub fn list_pci() {
     });
 }
 
-/// Exercise `virtio_blk` by writing, verifying, and scrubbing scratch sector LBA 1.
+/// Run a synchronous closure against the active block device, if available.
+pub fn with_block_device<R>(f: impl FnOnce(&mut dyn BlockDevice) -> R) -> Option<R> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        BLK_DEV.with(|slot| slot.as_mut().map(|blk| f(blk)))
+    }
+}
+
+/// Exercise `virtio_blk` non-destructively by saving, testing, and restoring the tail sector.
 pub fn run_blktest() {
     #[cfg(target_arch = "x86_64")]
     {
@@ -135,19 +144,24 @@ pub fn run_blktest() {
             blk.read_sector(0, &mut sec0)
                 .map_err(|_| "read LBA 0 failed")?;
 
+            let test_lba = sectors - 1;
+            let mut saved_tail = [0u8; SECTOR_SIZE];
+            blk.read_sector(test_lba, &mut saved_tail)
+                .map_err(|_| "read tail sector failed")?;
+
             let mut tx = [0u8; SECTOR_SIZE];
             let pattern = b"ARKON-VIRTIO-BLK-TEST";
             tx[..pattern.len()].copy_from_slice(pattern);
-            blk.write_sector(1, &tx).map_err(|_| "write LBA 1 failed")?;
+            blk.write_sector(test_lba, &tx)
+                .map_err(|_| "write tail sector failed")?;
 
             let mut rx = [0u8; SECTOR_SIZE];
-            blk.read_sector(1, &mut rx)
-                .map_err(|_| "read LBA 1 failed")?;
+            blk.read_sector(test_lba, &mut rx)
+                .map_err(|_| "verify tail sector failed")?;
             let match_ok = rx == tx;
 
-            // Leave scratch LBA 1 zeroed after test.
-            let zero = [0u8; SECTOR_SIZE];
-            let _ = blk.write_sector(1, &zero);
+            // Restore original sector contents cleanly.
+            let _ = blk.write_sector(test_lba, &saved_tail);
 
             Ok((sectors, sec0[0], match_ok))
         });

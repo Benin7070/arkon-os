@@ -4,7 +4,9 @@ use std::process::Command;
 
 use crate::{Arch, cargo_bin, run_step};
 
-const USER_APPS: &[&str] = &["hello", "sysprobe", "init", "echo_srv", "echo_cli"];
+const USER_APPS: &[&str] = &[
+    "hello", "sysprobe", "init", "echo_srv", "echo_cli", "fstest",
+];
 
 fn user_rustflags(linker_script: Option<&Path>) -> String {
     let mut flags = "-C code-model=small -C relocation-model=static".to_string();

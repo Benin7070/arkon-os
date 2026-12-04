@@ -14,7 +14,7 @@ use hal::syscall::{
 };
 use ipc::{HandleId, IpcError};
 
-use crate::{CurrentPlatform, initrd, kprintln, runtime};
+use crate::{CurrentPlatform, fs_syscalls, initrd, kprintln, runtime};
 
 const USER_SPACE_LIMIT: u64 = 0x0000_8000_0000_0000;
 const MAX_WRITE_LEN: usize = 4096;
@@ -50,10 +50,16 @@ pub fn handle_syscall(num: u64, arg0: u64, arg1: u64, arg2: u64) -> i64 {
         SyscallNumber::Spawn => sys_spawn(arg0),
         SyscallNumber::GetDom => runtime::current_domain().0 as i64,
         SyscallNumber::WaitDomain => sys_wait_domain(arg0),
+        SyscallNumber::FsOpen => fs_syscalls::sys_fs_open(arg0, arg1, arg2),
+        SyscallNumber::FsRead => fs_syscalls::sys_fs_read(arg0, arg1, arg2),
+        SyscallNumber::FsWrite => fs_syscalls::sys_fs_write(arg0, arg1, arg2),
+        SyscallNumber::FsClose => fs_syscalls::sys_fs_close(arg0),
+        SyscallNumber::FsUnlink => fs_syscalls::sys_fs_unlink(arg0, arg1),
+        SyscallNumber::FsList => fs_syscalls::sys_fs_list(arg0, arg1, arg2),
     }
 }
 
-fn validate_user_range(ptr: u64, len: usize, require_write: bool) -> bool {
+pub(crate) fn validate_user_range(ptr: u64, len: usize, require_write: bool) -> bool {
     if len == 0 {
         return true;
     }

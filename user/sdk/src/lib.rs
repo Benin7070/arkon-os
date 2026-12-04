@@ -6,7 +6,10 @@ use core::fmt::{self, Arguments, Write};
 
 pub use hal::ipc::{EndpointRights, IPC_MAX_DATA, IpcMessage, NO_HANDLE};
 pub use hal::isolation::{Cap, CapSet};
-pub use hal::syscall::{SpawnArgs, SyscallNumber};
+pub use hal::syscall::{
+    FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE, FsDirEntryInfo, SpawnArgs,
+    SyscallNumber,
+};
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -139,6 +142,61 @@ pub fn spawn(
 /// Wait for a spawned child domain to exit and be reclaimed.
 pub fn wait_domain(domain_id: u16) -> i64 {
     syscall3(SyscallNumber::WaitDomain, domain_id as u64, 0, 0)
+}
+
+/// Open a VFS path (`/disk/<name>` or `/initrd/<name>`), returning a descriptor `>= 0`.
+pub fn fs_open(path: &str, flags: u64) -> i64 {
+    syscall3(
+        SyscallNumber::FsOpen,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        flags,
+    )
+}
+
+/// Read up to `buf.len()` bytes from an open VFS descriptor.
+pub fn fs_read(fd: u32, buf: &mut [u8]) -> i64 {
+    syscall3(
+        SyscallNumber::FsRead,
+        fd as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    )
+}
+
+/// Write `data` to an open VFS descriptor.
+pub fn fs_write(fd: u32, data: &[u8]) -> i64 {
+    syscall3(
+        SyscallNumber::FsWrite,
+        fd as u64,
+        data.as_ptr() as u64,
+        data.len() as u64,
+    )
+}
+
+/// Close an open VFS descriptor.
+pub fn fs_close(fd: u32) -> i64 {
+    syscall3(SyscallNumber::FsClose, fd as u64, 0, 0)
+}
+
+/// Delete and zero-scrub a file on persistent `/disk` storage.
+pub fn fs_unlink(path: &str) -> i64 {
+    syscall3(
+        SyscallNumber::FsUnlink,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        0,
+    )
+}
+
+/// Query directory entry `index` (`from_initrd == false` lists `/disk`, `true` lists `/initrd`).
+pub fn fs_list(index: usize, out: &mut FsDirEntryInfo, from_initrd: bool) -> i64 {
+    syscall3(
+        SyscallNumber::FsList,
+        index as u64,
+        out as *mut FsDirEntryInfo as u64,
+        u64::from(from_initrd),
+    )
 }
 
 struct LineWriter {

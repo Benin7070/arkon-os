@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstest"
+version = "0.1.0"
+dependencies = [
+ "arkon_sdk",
+]
+
+[[package]]
 name = "hal"
 version = "0.1.0"
 

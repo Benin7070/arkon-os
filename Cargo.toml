@@ -9,6 +9,7 @@ members = [
     "crates/core/sched",
     "crates/core/ipc",
     "crates/core/elf",
+    "crates/core/fs",
     "crates/drivers/pci",
     "crates/drivers/fb_console",
     "crates/drivers/virtio_blk",
@@ -20,6 +21,7 @@ default-members = [
     "crates/core/sched",
     "crates/core/ipc",
     "crates/core/elf",
+    "crates/core/fs",
     "crates/drivers/pci",
     "crates/drivers/fb_console",
     "crates/drivers/virtio_blk",
@@ -36,6 +38,7 @@ mm = { path = "crates/core/mm" }
 sched = { path = "crates/core/sched" }
 ipc = { path = "crates/core/ipc" }
 elf = { path = "crates/core/elf" }
+fs = { path = "crates/core/fs" }
 pci = { path = "crates/drivers/pci" }
 fb_console = { path = "crates/drivers/fb_console" }
 virtio_blk = { path = "crates/drivers/virtio_blk" }
