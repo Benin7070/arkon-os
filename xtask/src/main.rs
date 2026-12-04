@@ -12,7 +12,16 @@ const LIMINE_REPO: &str = "https://github.com/limine-bootloader/limine.git";
 const LIMINE_BRANCH: &str = "v11.x-binary";
 
 /// Architecture-independent crates that must build on every target and pass host tests.
-const CORE_CRATES: &[&str] = &["hal", "mm", "sched", "ipc", "elf"];
+const CORE_CRATES: &[&str] = &[
+    "hal",
+    "mm",
+    "sched",
+    "ipc",
+    "elf",
+    "pci",
+    "fb_console",
+    "virtio_blk",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arch {
@@ -381,10 +390,25 @@ impl Drop for QemuGuard {
     }
 }
 
+fn ensure_virtio_disk(root: &Path) -> Result<PathBuf, String> {
+    let disk_path = root.join("target").join("virtio-disk.img");
+    if !disk_path.exists() {
+        if let Some(parent) = disk_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create target dir: {e}"))?;
+        }
+        // 512 KiB (1024 sectors) clean scratch raw disk image for VirtIO-Blk.
+        let mut buf = vec![0u8; 512 * 1024];
+        buf[..9].copy_from_slice(b"ARKONDISK");
+        fs::write(&disk_path, &buf).map_err(|e| format!("create virtio-disk.img: {e}"))?;
+    }
+    Ok(disk_path)
+}
+
 fn spawn_qemu(root: &Path, esp_dir: &Path, opts: &Options) -> Result<Child, String> {
     if !Path::new(OVMF_BIOS).exists() {
         return Err(format!("OVMF firmware not found at {OVMF_BIOS}"));
     }
+    let disk_path = ensure_virtio_disk(root)?;
 
     let mut qemu = Command::new(opts.arch.qemu_bin());
     qemu.current_dir(root)
@@ -395,6 +419,11 @@ fn spawn_qemu(root: &Path, esp_dir: &Path, opts: &Options) -> Result<Child, Stri
             "-drive",
             &format!("format=raw,file=fat:rw:{}", esp_dir.display()),
         ])
+        .args([
+            "-drive",
+            &format!("if=none,id=vd0,format=raw,file={}", disk_path.display()),
+        ])
+        .args(["-device", "virtio-blk-pci,drive=vd0"])
         .arg("-no-reboot");
 
     if opts.headless {

@@ -237,6 +237,57 @@ impl<M: PhysMemory> FrameAllocator<M> {
         Err(FrameError::OutOfMemory)
     }
 
+    /// Allocate `count` physically contiguous zeroed 4 KiB frames (for DMA rings).
+    pub fn alloc_contiguous_frames(&mut self, count: usize) -> Result<PhysFrame, FrameError> {
+        if count == 0 {
+            return Err(FrameError::NotOwned);
+        }
+        if count == 1 {
+            return self.alloc_frame();
+        }
+
+        for slot in &mut self.regions[..self.region_count] {
+            let r = slot.as_mut().unwrap();
+            if r.free_frames < count || r.frame_count < count {
+                continue;
+            }
+            let word_bytes = r.word_count * size_of::<u64>();
+            let base_ptr = self
+                .phys_mem
+                .phys_to_mut_ptr(r.bitmap_phys, word_bytes)
+                .ok_or(FrameError::TranslationFailed)?
+                .cast::<u64>();
+
+            let mut run = 0usize;
+            let mut run_start = 0usize;
+            for idx in 0..r.frame_count {
+                // SAFETY: `idx / 64 < r.word_count`.
+                let word = unsafe { base_ptr.add(idx / 64).read_unaligned() };
+                let occupied = (word & (1u64 << (idx % 64))) != 0;
+                if occupied {
+                    run = 0;
+                    run_start = idx + 1;
+                    continue;
+                }
+                run += 1;
+                if run == count {
+                    for f in run_start..run_start + count {
+                        set_bit(&self.phys_mem, r.bitmap_phys, f)?;
+                        let phys = PhysAddr::new(r.base.as_u64() + (f as u64) * PAGE_SIZE);
+                        zero_frame(&self.phys_mem, phys)?;
+                    }
+                    r.free_frames -= count;
+                    self.allocated_frames += count;
+                    let start_phys =
+                        PhysAddr::new(r.base.as_u64() + (run_start as u64) * PAGE_SIZE);
+                    return Ok(PhysFrame::from_start_address(start_phys).expect("page-aligned"));
+                }
+            }
+        }
+
+        Err(FrameError::OutOfMemory)
+    }
+
     /// Scrub (zero) and return a previously allocated 4 KiB physical frame.
     pub fn dealloc_frame(&mut self, frame: PhysFrame) -> Result<(), FrameError> {
         let addr = frame.start_address();
@@ -444,5 +495,23 @@ mod tests {
 
         let unowned = PhysFrame::from_start_address(PhysAddr::new(0x9000)).unwrap();
         assert_eq!(alloc.dealloc_frame(unowned), Err(FrameError::NotOwned));
+    }
+
+    #[test]
+    fn allocates_contiguous_zeroed_frames() {
+        let mem = MockPhysMem::new(16 * 4096, 0xCC);
+        let regions = [MemoryRegion {
+            base: PhysAddr::new(0x1000),
+            length: 8 * 4096,
+            kind: MemoryKind::Usable,
+        }];
+        let mut alloc = FrameAllocator::init(mem, &regions).expect("init");
+        // Occupy first frame, then request 3 contiguous frames.
+        let _single = alloc.alloc_frame().unwrap();
+        let base = alloc.alloc_contiguous_frames(3).expect("contiguous 3");
+        for idx in 0..3u64 {
+            let p = PhysAddr::new(base.start_address().as_u64() + idx * 4096);
+            assert_eq!(alloc.phys_memory().read_slice(p, 4096), vec![0u8; 4096]);
+        }
     }
 }

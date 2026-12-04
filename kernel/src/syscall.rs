@@ -2,6 +2,7 @@
 
 use core::mem::size_of;
 
+use hal::Platform;
 use hal::addr::{PAGE_SIZE, VirtAddr};
 use hal::ipc::{EndpointRights, IpcMessage, NO_HANDLE};
 use hal::isolation::{Cap, CapSet, DomainId};
@@ -11,7 +12,6 @@ use hal::syscall::{
     ERR_BAD_ADDRESS, ERR_INVALID_ARG, ERR_INVALID_SYSCALL, ERR_IPC_FAILED, ERR_PERMISSION_DENIED,
     SpawnArgs, SyscallNumber,
 };
-use hal::{EarlyConsole, Platform};
 use ipc::{HandleId, IpcError};
 
 use crate::{CurrentPlatform, initrd, kprintln, runtime};
@@ -102,14 +102,7 @@ fn sys_write(ptr: u64, len: u64) -> i64 {
     let user_slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len_usize) };
     kbuf[..len_usize].copy_from_slice(user_slice);
 
-    runtime::with_console(|c| {
-        for &b in &kbuf[..len_usize] {
-            if b == b'\n' {
-                c.write_byte(b'\r');
-            }
-            c.write_byte(b);
-        }
-    });
+    runtime::console_write_bytes(&kbuf[..len_usize]);
 
     len_usize as i64
 }

@@ -11,9 +11,10 @@ The workspace separates architecture-independent logic from platform code so com
 - `crates/core/mm`: Bitmap physical frame allocator (auto zero-scrub on alloc & free) and coalescing linked-list kernel heap allocator.
 - `crates/core/sched`: 4-band O(1) priority scheduler, isolation domains, capabilities, and memory quotas.
 - `crates/core/ipc`: Bounded, zero-allocation capability IPC endpoints and handle transfer tables.
-- `crates/drivers/`: Hardware drivers (depending only on `hal`; introduced in Phase 5+).
-- `kernel`: Thin Limine boot wiring, modular `runtime/`, `monitor/` shell/self-tests, and `syscall.rs` dispatcher.
-- `user/`: Future Ring 3 SDK, system services, and compatibility/application layers.
+- `crates/core/elf`: Zero-allocation `ELF64` parser and strict `W^X` validator for Ring 3 binaries.
+- `crates/drivers/{pci,fb_console,virtio_blk}`: Hardware drivers depending only on `hal` (PCI bus enumeration, linear RGB framebuffer console, and VirtIO block storage).
+- `kernel`: Thin Limine boot wiring, modular `runtime/`, `monitor/` shell/self-tests, `initrd`, `drivers`, and `syscall.rs`.
+- `user/`: Standalone Ring 3 SDK (`arkon_sdk`) and ELF64 apps (`hello`, `sysprobe`, `init`, `echo_srv`, `echo_cli`).
 - `boot`: Limine bootloader configuration (`limine.conf`).
 - `xtask`: Pure-Rust build, check, QEMU runner, and live-reload orchestrator.
 

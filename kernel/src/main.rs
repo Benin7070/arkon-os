@@ -4,11 +4,13 @@
 extern crate alloc;
 
 mod boot_info;
+mod drivers;
 mod initrd;
 mod monitor;
 mod runtime;
 mod syscall;
 
+use fb_console::FramebufferInfo;
 use hal::Platform;
 use hal::addr::{PhysAddr, VirtAddr};
 use hal::mem::{HhdmPhysMemory, MemoryKind, MemoryRegion, MemorySummary};
@@ -16,8 +18,8 @@ use hal::paging::PageMapper;
 use hal::trap::FaultInfo;
 use limine::BaseRevision;
 use limine::request::{
-    BootloaderInfoRequest, ExecutableAddressRequest, HhdmRequest, MemoryMapRequest, ModuleRequest,
-    RequestsEndMarker, RequestsStartMarker,
+    BootloaderInfoRequest, ExecutableAddressRequest, FramebufferRequest, HhdmRequest,
+    MemoryMapRequest, ModuleRequest, RequestsEndMarker, RequestsStartMarker,
 };
 use mm::{FrameAllocator, LockedHeap, map_heap_region};
 use monitor::SystemSnapshot;
@@ -63,6 +65,10 @@ static MEMORY_MAP_REQUEST: MemoryMapRequest = MemoryMapRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static MODULE_REQUEST: ModuleRequest = ModuleRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static FRAMEBUFFER_REQUEST: FramebufferRequest = FramebufferRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests_end_marker")]
@@ -147,6 +153,25 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
     runtime::init_console();
     P::init_cpu(handle_cpu_fault);
 
+    let fb_geom = FRAMEBUFFER_REQUEST
+        .get_response()
+        .and_then(|resp| resp.framebuffers().next())
+        .and_then(|fb| {
+            runtime::init_framebuffer(FramebufferInfo {
+                addr: fb.addr() as usize,
+                width: fb.width() as usize,
+                height: fb.height() as usize,
+                pitch: fb.pitch() as usize,
+                bpp: fb.bpp(),
+                red_mask_size: fb.red_mask_size(),
+                red_mask_shift: fb.red_mask_shift(),
+                green_mask_size: fb.green_mask_size(),
+                green_mask_shift: fb.green_mask_shift(),
+                blue_mask_size: fb.blue_mask_size(),
+                blue_mask_shift: fb.blue_mask_shift(),
+            })
+        });
+
     let bootloader = BOOTLOADER_INFO.get_response();
     let hhdm = HHDM_REQUEST.get_response().map(boot_info::convert_hhdm);
     let kernel_bases = KERNEL_ADDRESS_REQUEST
@@ -193,6 +218,9 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
         snapshot.arch_name
     );
     kprintln!("[cpu]  descriptors and exception handlers initialized");
+    if let Some((w, h, bpp, cols, rows)) = fb_geom {
+        kprintln!("[fb]   framebuffer ready {w}x{h}x{bpp} ({cols}x{rows} text)");
+    }
     kprintln!(
         "[boot] limine base revision supported: {}",
         snapshot.limine_supported
@@ -274,6 +302,7 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
                 }
 
                 runtime::init_memory(hhdm_off, alloc, mapper);
+                drivers::init(Some(hhdm_off));
             }
             Err(err) => {
                 kprintln!("[err]  frame allocator init failed: {err:?}");
@@ -281,6 +310,7 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
         }
     } else {
         kprintln!("[warn] skipping memory runtime (missing HHDM)");
+        drivers::init(None);
     }
 
     runtime::init_idle_thread();
@@ -302,7 +332,7 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
         }
 
         if let Some(bytes) = snapshot.initrd {
-        initrd::init(bytes);
+            initrd::init(bytes);
             initrd::init(bytes);
             kprintln!(
                 "[initrd] loaded {} B ({} user apps)",

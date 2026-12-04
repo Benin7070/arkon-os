@@ -6,11 +6,14 @@ license.workspace = true
 
 [dependencies]
 elf.workspace = true
+fb_console.workspace = true
 hal.workspace = true
 ipc.workspace = true
 limine.workspace = true
 mm.workspace = true
+pci.workspace = true
 sched.workspace = true
+virtio_blk.workspace = true
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 arch_x86_64.workspace = true

@@ -8,6 +8,7 @@ use core::cell::UnsafeCell;
 use core::fmt::{self, Arguments};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use fb_console::{FramebufferConsole, FramebufferInfo};
 use hal::mem::{HhdmOffset, HhdmPhysMemory, PhysFrame};
 use hal::{EarlyConsole, Platform};
 use mm::{FrameAllocator, FrameStats};
@@ -67,14 +68,43 @@ pub struct MemoryRuntime {
     pub mapper: <CurrentPlatform as Platform>::Mapper,
 }
 
-static CONSOLE: IrqLock<Option<<CurrentPlatform as Platform>::Console>> = IrqLock::new(None);
+struct ConsoleSink {
+    serial: <CurrentPlatform as Platform>::Console,
+    fb: Option<FramebufferConsole>,
+}
+
+static CONSOLE: IrqLock<Option<ConsoleSink>> = IrqLock::new(None);
 static MEMORY: IrqLock<Option<MemoryRuntime>> = IrqLock::new(None);
 
 pub fn init_console() {
     CONSOLE.with(|slot| {
         let mut c = CurrentPlatform::console();
         c.init();
-        *slot = Some(c);
+        *slot = Some(ConsoleSink {
+            serial: c,
+            fb: None,
+        });
+    });
+}
+
+pub fn init_framebuffer(info: FramebufferInfo) -> Option<(usize, usize, u16, usize, usize)> {
+    let fb = FramebufferConsole::new(info)?;
+    let geom = fb.geometry();
+    CONSOLE.with(|slot| {
+        if let Some(sink) = slot.as_mut() {
+            sink.fb = Some(fb);
+        }
+    });
+    Some(geom)
+}
+
+pub fn clear_framebuffer() {
+    CONSOLE.with(|slot| {
+        if let Some(sink) = slot.as_mut()
+            && let Some(fb) = sink.fb.as_mut()
+        {
+            fb.clear();
+        }
     });
 }
 
@@ -94,16 +124,48 @@ pub fn init_memory(
     });
 }
 
-pub fn with_console<R>(f: impl FnOnce(&mut <CurrentPlatform as Platform>::Console) -> R) -> R {
+pub fn try_read_console_byte() -> Option<u8> {
     CONSOLE.with(|slot| {
-        let console = slot.as_mut().expect("console initialized");
-        f(console)
+        let sink = slot.as_mut().expect("console initialized");
+        sink.serial.try_read_byte()
     })
 }
 
+pub fn console_write_byte(byte: u8) {
+    CONSOLE.with(|slot| {
+        let sink = slot.as_mut().expect("console initialized");
+        sink.serial.write_byte(byte);
+        if let Some(fb) = sink.fb.as_mut() {
+            fb.write_byte(byte);
+        }
+    });
+}
+
+pub fn console_write_bytes(bytes: &[u8]) {
+    CONSOLE.with(|slot| {
+        let sink = slot.as_mut().expect("console initialized");
+        for &b in bytes {
+            if b == b'\n' {
+                sink.serial.write_byte(b'\r');
+                if let Some(fb) = sink.fb.as_mut() {
+                    fb.write_byte(b'\r');
+                }
+            }
+            sink.serial.write_byte(b);
+            if let Some(fb) = sink.fb.as_mut() {
+                fb.write_byte(b);
+            }
+        }
+    });
+}
+
 pub fn write_fmt(args: Arguments<'_>) {
-    with_console(|c| {
-        let _ = fmt::Write::write_fmt(c, args);
+    CONSOLE.with(|slot| {
+        let sink = slot.as_mut().expect("console initialized");
+        let _ = fmt::Write::write_fmt(&mut sink.serial, args);
+        if let Some(fb) = sink.fb.as_mut() {
+            let _ = fmt::Write::write_fmt(fb, args);
+        }
     });
 }
 

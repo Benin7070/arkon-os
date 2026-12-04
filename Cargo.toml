@@ -9,6 +9,9 @@ members = [
     "crates/core/sched",
     "crates/core/ipc",
     "crates/core/elf",
+    "crates/drivers/pci",
+    "crates/drivers/fb_console",
+    "crates/drivers/virtio_blk",
 ]
 default-members = [
     "xtask",
@@ -17,6 +20,9 @@ default-members = [
     "crates/core/sched",
     "crates/core/ipc",
     "crates/core/elf",
+    "crates/drivers/pci",
+    "crates/drivers/fb_console",
+    "crates/drivers/virtio_blk",
 ]
 
 [workspace.package]
@@ -30,6 +36,9 @@ mm = { path = "crates/core/mm" }
 sched = { path = "crates/core/sched" }
 ipc = { path = "crates/core/ipc" }
 elf = { path = "crates/core/elf" }
+pci = { path = "crates/drivers/pci" }
+fb_console = { path = "crates/drivers/fb_console" }
+virtio_blk = { path = "crates/drivers/virtio_blk" }
 arch_x86_64 = { path = "crates/arch/x86_64" }
 
 [profile.release]

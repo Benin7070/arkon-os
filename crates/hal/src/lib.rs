@@ -6,6 +6,8 @@
 //! depend only on this crate (and `core`/`alloc`), never on `arch_*` crates.
 
 pub mod addr;
+pub mod block;
+pub mod io;
 pub mod ipc;
 pub mod isolation;
 pub mod mem;

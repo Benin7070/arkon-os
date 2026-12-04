@@ -1,11 +1,11 @@
 //! Interactive serial monitor shell running in kernel thread context.
 
+use hal::Platform;
 use hal::isolation::Cap;
 use hal::mem::{HhdmOffset, KernelImageBases, MemorySummary};
-use hal::{EarlyConsole, Platform};
 use sched::MAX_THREADS;
 
-use crate::{kprint, kprintln, runtime};
+use crate::{drivers, kprint, kprintln, runtime};
 
 mod elf_exec;
 mod mem_tests;
@@ -40,7 +40,7 @@ where
     loop {
         let _ = runtime::reap_exited_threads();
 
-        let next_byte = runtime::with_console(|c| c.try_read_byte());
+        let next_byte = runtime::try_read_console_byte();
         let Some(byte) = next_byte else {
             idle_sleeps = idle_sleeps.wrapping_add(1);
             runtime::sleep_ticks(1);
@@ -73,7 +73,7 @@ where
             0x20..=0x7e if len < line.len() => {
                 line[len] = byte;
                 len += 1;
-                runtime::with_console(|c| c.write_byte(byte));
+                runtime::console_write_byte(byte);
             }
             _ => {}
         }
@@ -92,10 +92,13 @@ fn dispatch<P: Platform, F>(
     match cmd {
         "help" => {
             kprintln!(
-                "commands: help | info | mem | memtest | vmemtest | heaptest | stats | threads | apps | exec <app> | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
+                "commands: help | info | clear | lspci | blktest | mem | memtest | vmemtest | heaptest | stats | threads | apps | exec <app> | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
                  tip: press Ctrl-A c in terminal for the QEMU hardware monitor"
             );
         }
+        "clear" => runtime::clear_framebuffer(),
+        "lspci" => drivers::list_pci(),
+        "blktest" => drivers::run_blktest(),
         "info" => print_info(snapshot),
         "mem" => print_memmap(),
         "memtest" => mem_tests::run_memtest(),
