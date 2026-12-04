@@ -3,6 +3,7 @@
 mod domains;
 mod ipc_rt;
 mod tasking;
+mod vmm_user;
 
 use core::cell::UnsafeCell;
 use core::fmt::{self, Arguments};
@@ -27,6 +28,7 @@ pub use tasking::{
     on_schedule_trap, reap_exited_threads, sched_snapshot, sched_stats, sleep_ms, sleep_ticks,
     spawn_elf_app, spawn_thread, spawn_user_thread, terminate_faulting_user_thread, wait_domain,
 };
+pub use vmm_user::{mmap_user_pages, munmap_user_pages};
 
 pub struct IrqLock<T> {
     locked: AtomicBool,

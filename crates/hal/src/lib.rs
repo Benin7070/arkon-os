@@ -7,6 +7,7 @@
 
 pub mod addr;
 pub mod block;
+pub mod fs_ipc;
 pub mod io;
 pub mod ipc;
 pub mod isolation;

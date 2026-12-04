@@ -2,12 +2,14 @@
 resolver = "2"
 members = [
     "sdk",
+    "services/fs_srv",
     "apps/hello",
     "apps/sysprobe",
     "apps/init",
     "apps/echo_srv",
     "apps/echo_cli",
     "apps/fstest",
+    "apps/ash",
 ]
 
 [workspace.package]
@@ -20,6 +22,7 @@ arkon_sdk = { path = "sdk" }
 
 [profile.dev]
 panic = "abort"
+opt-level = 1
 strip = "debuginfo"
 
 [profile.release]

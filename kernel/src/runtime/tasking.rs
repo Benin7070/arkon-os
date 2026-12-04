@@ -291,7 +291,6 @@ pub fn reap_exited_threads() -> usize {
             domains::release_frames(tcb.owner_domain, tcb.stack_pages);
         }
         if tcb.domain.0 != 0 && !SCHED.with(|s| s.has_domain(tcb.domain)) {
-            crate::fs_rt::revoke_domain(tcb.domain);
             ipc_rt::revoke_domain_ipc(tcb.domain);
             domains::destroy_domain_unmanaged(tcb.domain);
         }

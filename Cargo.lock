@@ -51,7 +51,6 @@ dependencies = [
  "arch_x86_64",
  "elf",
  "fb_console",
- "fs",
  "hal",
  "ipc",
  "limine",

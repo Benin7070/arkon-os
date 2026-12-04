@@ -1,6 +1,6 @@
 use hal::block::{BlockDevice, BlockError, SECTOR_SIZE};
+use hal::fs_ipc::{FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE};
 use hal::isolation::DomainId;
-use hal::syscall::{FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE};
 
 use crate::FsError;
 use crate::arkfs::ArkonFs;

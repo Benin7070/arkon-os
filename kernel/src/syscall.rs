@@ -14,7 +14,7 @@ use hal::syscall::{
 };
 use ipc::{HandleId, IpcError};
 
-use crate::{CurrentPlatform, fs_syscalls, initrd, kprintln, runtime};
+use crate::{CurrentPlatform, initrd, kprintln, runtime, sys_io};
 
 const USER_SPACE_LIMIT: u64 = 0x0000_8000_0000_0000;
 const MAX_WRITE_LEN: usize = 4096;
@@ -50,12 +50,12 @@ pub fn handle_syscall(num: u64, arg0: u64, arg1: u64, arg2: u64) -> i64 {
         SyscallNumber::Spawn => sys_spawn(arg0),
         SyscallNumber::GetDom => runtime::current_domain().0 as i64,
         SyscallNumber::WaitDomain => sys_wait_domain(arg0),
-        SyscallNumber::FsOpen => fs_syscalls::sys_fs_open(arg0, arg1, arg2),
-        SyscallNumber::FsRead => fs_syscalls::sys_fs_read(arg0, arg1, arg2),
-        SyscallNumber::FsWrite => fs_syscalls::sys_fs_write(arg0, arg1, arg2),
-        SyscallNumber::FsClose => fs_syscalls::sys_fs_close(arg0),
-        SyscallNumber::FsUnlink => fs_syscalls::sys_fs_unlink(arg0, arg1),
-        SyscallNumber::FsList => fs_syscalls::sys_fs_list(arg0, arg1, arg2),
+        SyscallNumber::BlockInfo => sys_io::sys_block_info(),
+        SyscallNumber::BlockRead => sys_io::sys_block_read(arg0, arg1),
+        SyscallNumber::BlockWrite => sys_io::sys_block_write(arg0, arg1),
+        SyscallNumber::ReadConsole => sys_io::sys_read_console(arg0, arg1, arg2),
+        SyscallNumber::Mmap => sys_io::sys_mmap(arg0, arg1, arg2),
+        SyscallNumber::Munmap => sys_io::sys_munmap(arg0, arg1),
     }
 }
 

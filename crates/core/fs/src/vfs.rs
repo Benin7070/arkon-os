@@ -1,8 +1,8 @@
 //! Capability-gated VFS unifying persistent `/disk` storage and read-only `/initrd`.
 
 use hal::block::BlockDevice;
+use hal::fs_ipc::{FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE, FsDirEntryInfo};
 use hal::isolation::DomainId;
-use hal::syscall::{FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE, FsDirEntryInfo};
 
 use crate::FsError;
 use crate::arkfs::{ArkonFs, FsStats, MAX_FILENAME, MAX_FILES};
@@ -68,24 +68,30 @@ impl Vfs {
     }
 
     pub fn mount_or_format<B: BlockDevice>(&mut self, dev: &mut B) -> Result<bool, FsError> {
-        match ArkonFs::mount(dev) {
-            Ok(fs) => {
-                self.disk = Some(fs);
-                Ok(false)
+        let fs = self.disk.insert(ArkonFs::empty());
+        match fs.mount_in_place(dev) {
+            Ok(()) => Ok(false),
+            Err(FsError::NotFormatted) => match fs.format_in_place(dev) {
+                Ok(()) => Ok(true),
+                Err(err) => {
+                    self.disk = None;
+                    Err(err)
+                }
+            },
+            Err(err) => {
+                self.disk = None;
+                Err(err)
             }
-            Err(FsError::NotFormatted) => {
-                let fs = ArkonFs::format(dev)?;
-                self.disk = Some(fs);
-                Ok(true)
-            }
-            Err(err) => Err(err),
         }
     }
 
     pub fn format_disk<B: BlockDevice>(&mut self, dev: &mut B) -> Result<(), FsError> {
-        let fs = ArkonFs::format(dev)?;
+        let fs = self.disk.insert(ArkonFs::empty());
+        if let Err(err) = fs.format_in_place(dev) {
+            self.disk = None;
+            return Err(err);
+        }
         self.fds = [[None; MAX_FDS_PER_DOMAIN]; MAX_DOMAINS];
-        self.disk = Some(fs);
         Ok(())
     }
 

@@ -143,13 +143,13 @@ fn arch_mapper_for_root(root: PhysFrame) -> <CurrentPlatform as Platform>::Mappe
     }
 }
 
-/// Validate and map a static `ELF64` executable with strict `W^X` segments and an 8 KiB stack.
+/// Validate and map a static `ELF64` executable with strict `W^X` segments and a 16 KiB stack.
 pub fn map_elf_image(
     user_domain: DomainId,
     elf_bytes: &[u8],
 ) -> Result<(usize, usize), &'static str> {
     const USER_STACK_BASE: u64 = 0x0000_0000_0080_0000;
-    const USER_STACK_PAGES: usize = 2;
+    const USER_STACK_PAGES: usize = 4;
 
     let arch = ArchMachine::current().ok_or("unsupported target architecture")?;
     let image = Elf64Image::parse(elf_bytes, arch).map_err(|_| "invalid or unsafe ELF64 image")?;

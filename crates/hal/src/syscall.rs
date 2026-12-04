@@ -30,18 +30,18 @@ pub enum SyscallNumber {
     GetDom = 12,
     /// Wait until a spawned child domain exits (`rdi=domain_id`).
     WaitDomain = 13,
-    /// Open a VFS file (`rdi=path_ptr, rsi=path_len, rdx=flags` -> returns `fd`).
-    FsOpen = 14,
-    /// Read from an open VFS descriptor (`rdi=fd, rsi=buf_ptr, rdx=len`).
-    FsRead = 15,
-    /// Write to an open VFS descriptor (`rdi=fd, rsi=buf_ptr, rdx=len`).
-    FsWrite = 16,
-    /// Close an open VFS descriptor (`rdi=fd`).
-    FsClose = 17,
-    /// Unlink (and scrub) a file on persistent storage (`rdi=path_ptr, rsi=path_len`).
-    FsUnlink = 18,
-    /// Query directory entry at `rdi=index` (`rsi=out_ptr` -> [`FsDirEntryInfo`], `rdx=is_initrd`).
-    FsList = 19,
+    /// Query attached primary block device sector count (`returns u64` or err, `Cap::BlockIo`).
+    BlockInfo = 14,
+    /// Read one 512-byte sector (`rdi=lba, rsi=buf_ptr` `USER|WRITE`, `Cap::BlockIo`).
+    BlockRead = 15,
+    /// Write one 512-byte sector (`rdi=lba, rsi=buf_ptr` `USER`, `Cap::BlockIo`).
+    BlockWrite = 16,
+    /// Read up to `rsi` bytes from the serial console (`rdi=buf_ptr, rdx=blocking`).
+    ReadConsole = 17,
+    /// Map `rsi` anonymous zeroed bytes into caller's user space (`rdi=hint, rdx=PROT_*`).
+    Mmap = 18,
+    /// Unmap and zero-scrub `rsi` bytes starting at `rdi` from caller's user space.
+    Munmap = 19,
 }
 
 impl SyscallNumber {
@@ -61,41 +61,21 @@ impl SyscallNumber {
             11 => Some(Self::Spawn),
             12 => Some(Self::GetDom),
             13 => Some(Self::WaitDomain),
-            14 => Some(Self::FsOpen),
-            15 => Some(Self::FsRead),
-            16 => Some(Self::FsWrite),
-            17 => Some(Self::FsClose),
-            18 => Some(Self::FsUnlink),
-            19 => Some(Self::FsList),
+            14 => Some(Self::BlockInfo),
+            15 => Some(Self::BlockRead),
+            16 => Some(Self::BlockWrite),
+            17 => Some(Self::ReadConsole),
+            18 => Some(Self::Mmap),
+            19 => Some(Self::Munmap),
             _ => None,
         }
     }
 }
 
-/// File open mode flags passed to [`SyscallNumber::FsOpen`].
-pub const FS_OPEN_READ: u64 = 1 << 0;
-pub const FS_OPEN_WRITE: u64 = 1 << 1;
-pub const FS_OPEN_CREATE: u64 = 1 << 2;
-pub const FS_OPEN_TRUNC: u64 = 1 << 3;
-
-/// Fixed-layout directory entry metadata returned by [`SyscallNumber::FsList`].
-#[derive(Debug, Clone, Copy)]
-#[repr(C)]
-pub struct FsDirEntryInfo {
-    pub name: [u8; 32],
-    pub name_len: u32,
-    pub size: u32,
-}
-
-impl FsDirEntryInfo {
-    pub const fn zeroed() -> Self {
-        Self {
-            name: [0; 32],
-            name_len: 0,
-            size: 0,
-        }
-    }
-}
+/// Protection flags passed to [`SyscallNumber::Mmap`] (`W^X` enforced: `WRITE | EXEC` rejected).
+pub const PROT_READ: u64 = 1 << 0;
+pub const PROT_WRITE: u64 = 1 << 1;
+pub const PROT_EXEC: u64 = 1 << 2;
 
 /// Parameters passed to [`SyscallNumber::Spawn`].
 #[derive(Debug, Clone, Copy)]
@@ -127,8 +107,8 @@ pub const ERR_BAD_ADDRESS: i64 = -3;
 pub const ERR_IPC_FAILED: i64 = -4;
 /// Spawn or domain operation failed (not found, quota/table limit, or invalid domain).
 pub const ERR_INVALID_ARG: i64 = -5;
-/// Filesystem or VFS operation failed (not found, disk full, invalid FD, or I/O error).
-pub const ERR_FS_FAILED: i64 = -6;
+/// Block device or memory-mapping operation failed.
+pub const ERR_IO_FAILED: i64 = -6;
 
 /// Callback invoked when a user thread executes a `syscall` instruction.
 ///

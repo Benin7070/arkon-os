@@ -5,11 +5,10 @@ extern crate alloc;
 
 mod boot_info;
 mod drivers;
-mod fs_rt;
-mod fs_syscalls;
 mod initrd;
 mod monitor;
 mod runtime;
+mod sys_io;
 mod syscall;
 
 use fb_console::FramebufferInfo;

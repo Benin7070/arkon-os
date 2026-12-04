@@ -52,7 +52,6 @@ pub fn init(hhdm: Option<HhdmOffset>) {
         }
 
         PCI_REG.with(|slot| *slot = reg);
-        crate::fs_rt::init();
     }
 }
 

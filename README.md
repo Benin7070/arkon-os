@@ -12,10 +12,10 @@ The workspace separates architecture-independent logic from platform code so com
 - `crates/core/sched`: 4-band O(1) priority scheduler, isolation domains, capabilities, and memory quotas.
 - `crates/core/ipc`: Bounded, zero-allocation capability IPC endpoints and handle transfer tables.
 - `crates/core/elf`: Zero-allocation `ELF64` parser and strict `W^X` validator for Ring 3 binaries.
-- `crates/core/fs`: Zero-allocation persistent filesystem (`ArkonFS`) with secure scrub-on-unlink and capability-gated `/disk` + `/initrd` VFS.
+- `crates/core/fs`: Zero-allocation persistent filesystem (`ArkonFS`) with secure scrub-on-unlink and per-domain VFS (compiled into Ring 3 `fs_srv`).
 - `crates/drivers/{pci,fb_console,virtio_blk}`: Hardware drivers depending only on `hal` (PCI bus enumeration, linear RGB framebuffer console, and VirtIO block storage).
-- `kernel`: Thin Limine boot wiring, modular `runtime/`, `monitor/` shell/self-tests, `initrd`, `drivers`, and `syscall.rs`.
-- `user/`: Standalone Ring 3 SDK (`arkon_sdk`) and ELF64 apps (`hello`, `sysprobe`, `init`, `echo_srv`, `echo_cli`).
+- `kernel`: Thin microkernel wiring (`runtime/`, `monitor/`, `drivers`, `initrd`, `syscall.rs` + `sys_io.rs` for `BlockIo`/`Mmap`/`ConsoleRead`).
+- `user/`: Standalone Ring 3 SDK (`arkon_sdk`), microkernel services (`services/fs_srv`), and ELF64 apps (`ash`, `init`, `fstest`, `hello`, `sysprobe`, `echo_srv`, `echo_cli`).
 - `boot`: Limine bootloader configuration (`limine.conf`).
 - `xtask`: Pure-Rust build, check, QEMU runner, and live-reload orchestrator.
 

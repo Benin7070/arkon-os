@@ -90,8 +90,20 @@ pub struct ArkonFs {
 }
 
 impl ArkonFs {
-    /// Format `dev` with a clean `ArkonFS` volume, zeroing directory and bitmap metadata.
-    pub fn format<B: BlockDevice>(dev: &mut B) -> Result<Self, FsError> {
+    /// Construct an unmounted placeholder instance (`~2 KiB`).
+    pub const fn empty() -> Self {
+        Self {
+            bitmap: SectorBitmap {
+                total_sectors: 0,
+                bitmap_sectors: 0,
+                data_start_lba: 0,
+            },
+            entries: [DirEntry::empty(); MAX_FILES],
+        }
+    }
+
+    /// Format `dev` cleanly in-place with zero `ArkonFs` stack copies.
+    pub fn format_in_place<B: BlockDevice>(&mut self, dev: &mut B) -> Result<(), FsError> {
         if dev.is_read_only() {
             return Err(FsError::ReadOnlyFs);
         }
@@ -107,16 +119,16 @@ impl ArkonFs {
             dev.write_sector(lba, &zero).map_err(|_| FsError::IoError)?;
         }
 
-        let fs = Self {
-            bitmap: SectorBitmap {
-                total_sectors,
-                bitmap_sectors,
-                data_start_lba,
-            },
-            entries: [DirEntry::empty(); MAX_FILES],
+        self.bitmap = SectorBitmap {
+            total_sectors,
+            bitmap_sectors,
+            data_start_lba,
         };
-        // Reserve metadata sectors [0 .. data_start_lba) in sector bitmap.
-        fs.bitmap.set_range(dev, 0, data_start_lba as usize, true)?;
+        for slot in &mut self.entries {
+            *slot = DirEntry::empty();
+        }
+        self.bitmap
+            .set_range(dev, 0, data_start_lba as usize, true)?;
 
         let mut sb = [0u8; SECTOR_SIZE];
         sb[0..8].copy_from_slice(&MAGIC);
@@ -129,13 +141,18 @@ impl ArkonFs {
         sb[56..64].copy_from_slice(&data_start_lba.to_le_bytes());
         let sum = fnv1a_32(&sb[16..64]);
         sb[12..16].copy_from_slice(&sum.to_le_bytes());
-        dev.write_sector(0, &sb).map_err(|_| FsError::IoError)?;
+        dev.write_sector(0, &sb).map_err(|_| FsError::IoError)
+    }
 
+    /// Format `dev` with a clean `ArkonFS` volume, zeroing directory and bitmap metadata.
+    pub fn format<B: BlockDevice>(dev: &mut B) -> Result<Self, FsError> {
+        let mut fs = Self::empty();
+        fs.format_in_place(dev)?;
         Ok(fs)
     }
 
-    /// Mount an existing `ArkonFS` volume from `dev`.
-    pub fn mount<B: BlockDevice>(dev: &mut B) -> Result<Self, FsError> {
+    /// Mount an existing `ArkonFS` volume directly into `self` with minimal stack usage.
+    pub fn mount_in_place<B: BlockDevice>(&mut self, dev: &mut B) -> Result<(), FsError> {
         let mut sb = [0u8; SECTOR_SIZE];
         dev.read_sector(0, &mut sb).map_err(|_| FsError::IoError)?;
         if sb[0..8] != MAGIC {
@@ -156,25 +173,28 @@ impl ArkonFs {
             return Err(FsError::CorruptSuperblock);
         }
 
-        let mut entries = [DirEntry::empty(); MAX_FILES];
         let mut sec = [0u8; SECTOR_SIZE];
         for s in 0..DIR_SECTORS {
             dev.read_sector(DIR_START_LBA + s, &mut sec)
                 .map_err(|_| FsError::IoError)?;
             for i in 0..ENTRIES_PER_SECTOR {
                 let idx = (s as usize) * ENTRIES_PER_SECTOR + i;
-                entries[idx] = DirEntry::decode(&sec[i * ENTRY_SIZE..(i + 1) * ENTRY_SIZE]);
+                self.entries[idx] = DirEntry::decode(&sec[i * ENTRY_SIZE..(i + 1) * ENTRY_SIZE]);
             }
         }
+        self.bitmap = SectorBitmap {
+            total_sectors,
+            bitmap_sectors,
+            data_start_lba,
+        };
+        Ok(())
+    }
 
-        Ok(Self {
-            bitmap: SectorBitmap {
-                total_sectors,
-                bitmap_sectors,
-                data_start_lba,
-            },
-            entries,
-        })
+    /// Mount an existing `ArkonFS` volume from `dev`.
+    pub fn mount<B: BlockDevice>(dev: &mut B) -> Result<Self, FsError> {
+        let mut fs = Self::empty();
+        fs.mount_in_place(dev)?;
+        Ok(fs)
     }
 
     pub fn stats(&self) -> FsStats {

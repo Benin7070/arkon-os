@@ -8,7 +8,6 @@ use sched::MAX_THREADS;
 use crate::{drivers, kprint, kprintln, runtime};
 
 mod elf_exec;
-mod fs_cmds;
 mod mem_tests;
 mod user_tests;
 
@@ -93,28 +92,13 @@ fn dispatch<P: Platform, F>(
     match cmd {
         "help" => {
             kprintln!(
-                "commands: help | info | clear | lspci | blktest | format | ls [path] | cat <p> | write <f> <txt> | rm <f> | fstest | mem | memtest | vmemtest | heaptest | stats | threads | apps | exec <app> | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
+                "commands: help | info | clear | lspci | blktest | mem | memtest | vmemtest | heaptest | stats | threads | apps | exec <app> | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
                  tip: press Ctrl-A c in terminal for the QEMU hardware monitor"
             );
         }
         "clear" => runtime::clear_framebuffer(),
         "lspci" => drivers::list_pci(),
         "blktest" => drivers::run_blktest(),
-        "format" => fs_cmds::cmd_format(),
-        "ls" => fs_cmds::cmd_ls(""),
-        cmd if cmd.starts_with("ls ") => {
-            fs_cmds::cmd_ls(cmd.strip_prefix("ls ").unwrap_or(""));
-        }
-        cmd if cmd.starts_with("cat ") => {
-            fs_cmds::cmd_cat(cmd.strip_prefix("cat ").unwrap_or(""));
-        }
-        cmd if cmd.starts_with("write ") => {
-            fs_cmds::cmd_write(cmd.strip_prefix("write ").unwrap_or(""));
-        }
-        cmd if cmd.starts_with("rm ") => {
-            fs_cmds::cmd_rm(cmd.strip_prefix("rm ").unwrap_or(""));
-        }
-        "fstest" => fs_cmds::run_fstest(),
         "info" => print_info(snapshot),
         "mem" => print_memmap(),
         "memtest" => mem_tests::run_memtest(),
@@ -122,7 +106,7 @@ fn dispatch<P: Platform, F>(
         "heaptest" => mem_tests::run_heaptest(),
         "stats" => print_stats(snapshot, cmd_count, idle_sleeps),
         "tasks" | "threads" => print_threads(),
-        "apps" => elf_exec::list_apps(snapshot.initrd),
+        "apps" | "ls" => elf_exec::list_apps(snapshot.initrd),
         cmd if cmd == "exec" || cmd.starts_with("exec ") => {
             let name = cmd.strip_prefix("exec").unwrap_or("").trim();
             elf_exec::exec_app(snapshot.initrd, name);

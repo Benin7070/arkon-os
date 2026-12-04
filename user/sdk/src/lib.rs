@@ -4,12 +4,13 @@
 
 use core::fmt::{self, Arguments, Write};
 
+pub mod fs_client;
+
+pub use fs_client::FsClient;
+pub use hal::fs_ipc::{FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE, FsDirEntryInfo};
 pub use hal::ipc::{EndpointRights, IPC_MAX_DATA, IpcMessage, NO_HANDLE};
 pub use hal::isolation::{Cap, CapSet};
-pub use hal::syscall::{
-    FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE, FsDirEntryInfo, SpawnArgs,
-    SyscallNumber,
-};
+pub use hal::syscall::{PROT_EXEC, PROT_READ, PROT_WRITE, SpawnArgs, SyscallNumber};
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -144,59 +145,39 @@ pub fn wait_domain(domain_id: u16) -> i64 {
     syscall3(SyscallNumber::WaitDomain, domain_id as u64, 0, 0)
 }
 
-/// Open a VFS path (`/disk/<name>` or `/initrd/<name>`), returning a descriptor `>= 0`.
-pub fn fs_open(path: &str, flags: u64) -> i64 {
-    syscall3(
-        SyscallNumber::FsOpen,
-        path.as_ptr() as u64,
-        path.len() as u64,
-        flags,
-    )
+/// Return primary block device capacity in 512-byte sectors (`Cap::BlockIo`).
+pub fn block_info() -> i64 {
+    syscall3(SyscallNumber::BlockInfo, 0, 0, 0)
 }
 
-/// Read up to `buf.len()` bytes from an open VFS descriptor.
-pub fn fs_read(fd: u32, buf: &mut [u8]) -> i64 {
+/// Read one 512-byte sector at `lba` into `buf` (`Cap::BlockIo`).
+pub fn block_read(lba: u64, buf: &mut [u8; 512]) -> i64 {
+    syscall3(SyscallNumber::BlockRead, lba, buf.as_mut_ptr() as u64, 0)
+}
+
+/// Write one 512-byte sector at `lba` from `buf` (`Cap::BlockIo`).
+pub fn block_write(lba: u64, buf: &[u8; 512]) -> i64 {
+    syscall3(SyscallNumber::BlockWrite, lba, buf.as_ptr() as u64, 0)
+}
+
+/// Read up to `buf.len()` bytes from the serial console (`Cap::ConsoleIo`).
+pub fn read_console(buf: &mut [u8], blocking: bool) -> i64 {
     syscall3(
-        SyscallNumber::FsRead,
-        fd as u64,
+        SyscallNumber::ReadConsole,
         buf.as_mut_ptr() as u64,
         buf.len() as u64,
+        u64::from(blocking),
     )
 }
 
-/// Write `data` to an open VFS descriptor.
-pub fn fs_write(fd: u32, data: &[u8]) -> i64 {
-    syscall3(
-        SyscallNumber::FsWrite,
-        fd as u64,
-        data.as_ptr() as u64,
-        data.len() as u64,
-    )
+/// Map `size` anonymous zeroed bytes into caller virtual memory (`W^X` enforced).
+pub fn mmap(addr_hint: u64, size: usize, prot: u64) -> i64 {
+    syscall3(SyscallNumber::Mmap, addr_hint, size as u64, prot)
 }
 
-/// Close an open VFS descriptor.
-pub fn fs_close(fd: u32) -> i64 {
-    syscall3(SyscallNumber::FsClose, fd as u64, 0, 0)
-}
-
-/// Delete and zero-scrub a file on persistent `/disk` storage.
-pub fn fs_unlink(path: &str) -> i64 {
-    syscall3(
-        SyscallNumber::FsUnlink,
-        path.as_ptr() as u64,
-        path.len() as u64,
-        0,
-    )
-}
-
-/// Query directory entry `index` (`from_initrd == false` lists `/disk`, `true` lists `/initrd`).
-pub fn fs_list(index: usize, out: &mut FsDirEntryInfo, from_initrd: bool) -> i64 {
-    syscall3(
-        SyscallNumber::FsList,
-        index as u64,
-        out as *mut FsDirEntryInfo as u64,
-        u64::from(from_initrd),
-    )
+/// Unmap and zero-scrub anonymous virtual memory starting at `addr`.
+pub fn munmap(addr: u64, size: usize) -> i64 {
+    syscall3(SyscallNumber::Munmap, addr, size as u64, 0)
 }
 
 struct LineWriter {
