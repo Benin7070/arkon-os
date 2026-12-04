@@ -77,3 +77,10 @@ version = "0.1.0"
 dependencies = [
  "arkon_sdk",
 ]
+
+[[package]]
+name = "text"
+version = "0.1.0"
+dependencies = [
+ "arkon_sdk",
+]

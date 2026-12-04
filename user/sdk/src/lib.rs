@@ -3,8 +3,11 @@
 #![no_std]
 
 use core::fmt::{self, Arguments, Write};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub mod fs_client;
+pub mod heap;
+pub mod pipe;
 
 pub use fs_client::FsClient;
 pub use hal::fs_ipc::{
@@ -13,7 +16,36 @@ pub use hal::fs_ipc::{
 };
 pub use hal::ipc::{EndpointRights, IPC_MAX_DATA, IpcMessage, NO_HANDLE};
 pub use hal::isolation::{Cap, CapSet};
-pub use hal::syscall::{PROT_EXEC, PROT_READ, PROT_WRITE, SpawnArgs, SyscallNumber};
+pub use hal::syscall::{
+    PROT_EXEC, PROT_READ, PROT_WRITE, SPAWN_MAX_ARGS, SPAWN_MAX_HANDLES, SpawnArgs, SyscallNumber,
+};
+
+static ARGS_PTR: AtomicUsize = AtomicUsize::new(0);
+static ARGS_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Initialize process command-line argument slice passed via `rdi` at `_start`.
+#[doc(hidden)]
+pub fn init_process_args(header_ptr: usize) {
+    if header_ptr == 0 {
+        return;
+    }
+    // SAFETY: Kernel wrote `[len: u64][bytes...]` into top of mapped user stack.
+    let len = unsafe { (header_ptr as *const u64).read_unaligned() as usize }.min(SPAWN_MAX_ARGS);
+    ARGS_PTR.store(header_ptr + 8, Ordering::Release);
+    ARGS_LEN.store(len, Ordering::Release);
+}
+
+/// Return the command-line argument string passed when spawning this process (empty if none).
+pub fn args_str() -> &'static str {
+    let ptr = ARGS_PTR.load(Ordering::Acquire);
+    let len = ARGS_LEN.load(Ordering::Acquire);
+    if ptr == 0 || len == 0 {
+        return "";
+    }
+    // SAFETY: Kernel mapped stack argument bytes are immutable for process lifetime.
+    let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+    core::str::from_utf8(slice).unwrap_or("")
+}
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -127,25 +159,54 @@ pub fn spawn(
     quota_frames: u32,
     bootstrap: Option<(u32, EndpointRights)>,
 ) -> i64 {
-    let (bh, br) = match bootstrap {
-        Some((h, r)) => (h as i32, r.bits()),
-        None => (NO_HANDLE, 0),
+    spawn_ex(name, None, "", caps, quota_frames, [bootstrap, None])
+}
+
+/// Spawn an ELF64 app from initrd or a caller-provided buffer, passing `args` and up to 2 handles.
+pub fn spawn_ex(
+    name: &str,
+    elf_bytes: Option<&[u8]>,
+    args: &str,
+    caps: CapSet,
+    quota_frames: u32,
+    handles: [Option<(u32, EndpointRights)>; SPAWN_MAX_HANDLES],
+) -> i64 {
+    let (elf_ptr, elf_len) = match elf_bytes {
+        Some(buf) => (buf.as_ptr() as u64, buf.len() as u64),
+        None => (0, 0),
     };
+    let mut bh = [NO_HANDLE; SPAWN_MAX_HANDLES];
+    let mut br = [0u8; SPAWN_MAX_HANDLES];
+    for (i, item) in handles.into_iter().enumerate() {
+        if let Some((h, r)) = item {
+            bh[i] = h as i32;
+            br[i] = r.bits();
+        }
+    }
+    let arg_bytes = args.as_bytes();
     let args = SpawnArgs {
         name_ptr: name.as_ptr() as u64,
         name_len: name.len() as u64,
+        elf_ptr,
+        elf_len,
+        args_ptr: if arg_bytes.is_empty() {
+            0
+        } else {
+            arg_bytes.as_ptr() as u64
+        },
+        args_len: arg_bytes.len() as u64,
         caps: caps.bits(),
         quota_frames,
-        bootstrap_handle: bh,
+        bootstrap_handles: bh,
         bootstrap_rights: br,
-        _pad: [0; 3],
+        _pad: [0; 6],
     };
     syscall3(SyscallNumber::Spawn, &args as *const SpawnArgs as u64, 0, 0)
 }
 
-/// Wait for a spawned child domain to exit and be reclaimed.
-pub fn wait_domain(domain_id: u16) -> i64 {
-    syscall3(SyscallNumber::WaitDomain, domain_id as u64, 0, 0)
+/// Wait for a spawned child domain to exit and return its exit status code.
+pub fn wait_domain(domain_id: u16) -> i32 {
+    syscall3(SyscallNumber::WaitDomain, domain_id as u64, 0, 0) as i32
 }
 
 /// Return primary block device capacity in 512-byte sectors (`Cap::BlockIo`).
@@ -206,7 +267,7 @@ pub fn shm_unmap(addr: u64) -> i64 {
     syscall3(SyscallNumber::ShmUnmap, addr, 0, 0)
 }
 
-/// Read up to `buf.len()` bytes from the serial console (`Cap::ConsoleIo`).
+/// Read up to `buf.len()` bytes from the console input stream (`Cap::ConsoleIo`).
 pub fn read_console(buf: &mut [u8], blocking: bool) -> i64 {
     syscall3(
         SyscallNumber::ReadConsole,
@@ -303,10 +364,11 @@ macro_rules! entry {
         #[cfg(not(target_arch = "x86_64"))]
         #[unsafe(no_mangle)]
         pub extern "C" fn _start() -> ! {
-            __arkon_entry_trampoline()
+            __arkon_entry_trampoline(0)
         }
 
-        extern "C" fn __arkon_entry_trampoline() -> ! {
+        extern "C" fn __arkon_entry_trampoline(arg_ptr: usize) -> ! {
+            $crate::init_process_args(arg_ptr);
             let main_fn: fn() -> i32 = $main;
             $crate::exit(main_fn())
         }

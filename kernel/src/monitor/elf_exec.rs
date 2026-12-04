@@ -46,10 +46,10 @@ pub(super) fn exec_app(archive: Option<&[u8]>, name: &str) {
         caps = caps.with(Cap::BlockIo);
     }
 
-    match runtime::spawn_elf_app("elf-app", elf_bytes, caps, 64, None) {
+    match runtime::spawn_elf_app("elf-app", elf_bytes, &[], caps, 64, &[]) {
         Ok((dom, tid)) => {
             kprintln!("[elf] spawned '{}' th#{} dom#{}", name, tid.0, dom.0);
-            runtime::wait_domain(dom);
+            let _ = runtime::wait_domain(dom);
         }
         Err(err) => {
             kprintln!("[err] exec '{}' failed: {err}", name);

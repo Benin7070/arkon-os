@@ -143,13 +143,20 @@ fn arch_mapper_for_root(root: PhysFrame) -> <CurrentPlatform as Platform>::Mappe
     }
 }
 
-/// Validate and map a static `ELF64` executable with strict `W^X` segments and a 16 KiB stack.
+/// Validate and map a static `ELF64` executable with strict `W^X`, a 16 KiB stack, and optional args.
+///
+/// Returns `(entry_vaddr, user_stack_top, initial_rdi_arg_ptr)`.
 pub fn map_elf_image(
     user_domain: DomainId,
     elf_bytes: &[u8],
-) -> Result<(usize, usize), &'static str> {
+    args: &[u8],
+) -> Result<(usize, usize, usize), &'static str> {
     const USER_STACK_BASE: u64 = 0x0000_0000_0080_0000;
     const USER_STACK_PAGES: usize = 4;
+
+    if args.len() > hal::syscall::SPAWN_MAX_ARGS {
+        return Err("process argument payload too large");
+    }
 
     let arch = ArchMachine::current().ok_or("unsupported target architecture")?;
     let image = Elf64Image::parse(elf_bytes, arch).map_err(|_| "invalid or unsafe ELF64 image")?;
@@ -227,9 +234,27 @@ pub fn map_elf_image(
             }
         }
 
+        let mut initial_sp = stack_end as usize;
+        let mut initial_arg = 0usize;
         for p in 0..USER_STACK_PAGES {
             let frame = mem.frames.alloc_frame().map_err(|_| "oom user stack")?;
             let virt = VirtAddr::new(USER_STACK_BASE + (p as u64) * PAGE_SIZE);
+            if p + 1 == USER_STACK_PAGES && !args.is_empty() {
+                let frame_bytes = ((8 + args.len()) + 15) & !15;
+                let off_in_page = (PAGE_SIZE as usize) - frame_bytes;
+                if let Some(ptr) =
+                    phys_mem.phys_to_mut_ptr(frame.start_address(), PAGE_SIZE as usize)
+                {
+                    // SAFETY: newly zeroed top stack frame; `off_in_page + 8 + args.len() <= PAGE_SIZE`.
+                    unsafe {
+                        let base = ptr.add(off_in_page);
+                        (base as *mut u64).write_unaligned(args.len() as u64);
+                        core::ptr::copy_nonoverlapping(args.as_ptr(), base.add(8), args.len());
+                    }
+                    initial_sp = (stack_end - frame_bytes as u64) as usize;
+                    initial_arg = initial_sp;
+                }
+            }
             if user_mapper
                 .map_4k(
                     virt,
@@ -245,7 +270,7 @@ pub fn map_elf_image(
             }
         }
 
-        Ok((image.entry as usize, stack_end as usize))
+        Ok((image.entry as usize, initial_sp, initial_arg))
     });
 
     match map_res {

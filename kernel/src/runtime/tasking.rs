@@ -31,6 +31,7 @@ unsafe impl Sync for SyncIdleStack {}
 
 static IDLE_STACK: SyncIdleStack = SyncIdleStack(UnsafeCell::new(IdleStack([0; IDLE_STACK_SIZE])));
 static SCHED: IrqLock<Scheduler> = IrqLock::new(Scheduler::new());
+static EXIT_CODES: IrqLock<[i32; sched::MAX_DOMAINS]> = IrqLock::new([0; sched::MAX_DOMAINS]);
 
 extern "C" fn idle_thread_entry(_arg: usize) -> ! {
     loop {
@@ -250,18 +251,24 @@ pub fn spawn_user_thread(
     res
 }
 
-/// Create an isolated domain, map `elf_bytes`, optionally grant `bootstrap`, and spawn its Ring 3 thread.
+/// Create an isolated domain, map `elf_bytes` + `args`, optionally grant handles, and spawn its Ring 3 thread.
 pub fn spawn_elf_app(
     name: &'static str,
     elf_bytes: &[u8],
+    args: &[u8],
     caps: CapSet,
     quota_frames: usize,
-    bootstrap: Option<(HandleId, EndpointRights)>,
+    bootstrap: &[(HandleId, EndpointRights)],
 ) -> Result<(DomainId, ThreadId), &'static str> {
     let caller_domain = current_domain();
     let child_dom = domains::create_user_domain(name, caps, quota_frames)?;
+    EXIT_CODES.with(|codes| {
+        if let Some(slot) = codes.get_mut(child_dom.0 as usize) {
+            *slot = 0;
+        }
+    });
 
-    let (entry, stack_top) = match domains::map_elf_image(child_dom, elf_bytes) {
+    let (entry, stack_top, arg_ptr) = match domains::map_elf_image(child_dom, elf_bytes, args) {
         Ok(res) => res,
         Err(err) => {
             let _ = domains::destroy_domain(child_dom);
@@ -269,14 +276,15 @@ pub fn spawn_elf_app(
         }
     };
 
-    if let Some((src_handle, rights)) = bootstrap
-        && ipc_rt::ipc_grant_handle(caller_domain, src_handle, child_dom, rights).is_err()
-    {
-        let _ = domains::destroy_domain(child_dom);
-        return Err("failed to grant bootstrap IPC handle");
+    for &(src_handle, rights) in bootstrap {
+        if ipc_rt::ipc_grant_handle(caller_domain, src_handle, child_dom, rights).is_err() {
+            ipc_rt::revoke_domain_ipc(child_dom);
+            let _ = domains::destroy_domain(child_dom);
+            return Err("failed to grant bootstrap IPC handle");
+        }
     }
 
-    match spawn_user_thread(name, child_dom, Priority::Normal, entry, stack_top, 0) {
+    match spawn_user_thread(name, child_dom, Priority::Normal, entry, stack_top, arg_ptr) {
         Ok(tid) => Ok((child_dom, tid)),
         Err(err) => {
             ipc_rt::revoke_domain_ipc(child_dom);
@@ -286,15 +294,16 @@ pub fn spawn_elf_app(
     }
 }
 
-/// Wait until a child domain exits and is reaped.
-pub fn wait_domain(target: DomainId) {
+/// Wait until a child domain exits and is reaped, returning its recorded exit code.
+pub fn wait_domain(target: DomainId) -> i32 {
     if target.0 == 0 || target == current_domain() {
-        return;
+        return -1;
     }
     while domains::domain_exists(target) {
         sleep_ms(10);
         let _ = reap_exited_threads();
     }
+    EXIT_CODES.with(|codes| codes.get(target.0 as usize).copied().unwrap_or(0))
 }
 
 fn rollback_stack_pages(mem: &mut MemoryRuntime, stack_base: u64, pages: usize) {
@@ -307,25 +316,51 @@ fn rollback_stack_pages(mem: &mut MemoryRuntime, stack_base: u64, pages: usize) 
     }
 }
 
-/// Mark the current thread exited and yield until the scheduler switches away.
-pub fn exit_current_thread() -> ! {
+/// Mark the current thread exited with status `code` and yield away permanently.
+pub fn exit_current_thread_with_code(code: i32) -> ! {
     let cpu = CurrentPlatform::cpu_id();
-    SCHED.with(|s| {
+    let dom = SCHED.with(|s| {
+        let d = s.current_thread_on(cpu).domain;
         let _ = s.mark_current_exited_on(cpu);
+        d
     });
+    if dom.0 != 0 {
+        EXIT_CODES.with(|codes| {
+            if let Some(slot) = codes.get_mut(dom.0 as usize) {
+                *slot = code;
+            }
+        });
+    }
     loop {
         CurrentPlatform::yield_now();
         CurrentPlatform::wait_for_interrupt();
     }
 }
 
+/// Mark the current thread exited and yield until the scheduler switches away.
+pub fn exit_current_thread() -> ! {
+    exit_current_thread_with_code(0)
+}
+
 /// Terminate a faulting user-mode thread from trap context and return the next thread's SP.
 pub fn terminate_faulting_user_thread(frame_rsp: usize) -> Option<usize> {
     let cpu = CurrentPlatform::cpu_id();
-    let ok =
-        SCHED.with(|s| s.current_thread_on(cpu).is_user && s.mark_current_exited_on(cpu).is_ok());
-    if !ok {
-        return None;
+    let dom = SCHED.with(|s| {
+        let cur = s.current_thread_on(cpu);
+        if cur.is_user {
+            let d = cur.domain;
+            if s.mark_current_exited_on(cpu).is_ok() {
+                return Some(d);
+            }
+        }
+        None
+    })?;
+    if dom.0 != 0 {
+        EXIT_CODES.with(|codes| {
+            if let Some(slot) = codes.get_mut(dom.0 as usize) {
+                *slot = -1;
+            }
+        });
     }
     Some(on_schedule_trap(frame_rsp, false))
 }

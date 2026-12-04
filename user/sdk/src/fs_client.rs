@@ -20,6 +20,11 @@ pub struct FsClient {
 }
 
 impl FsClient {
+    /// Return the underlying IPC capability handle connected to `fs_srv`.
+    pub fn endpoint(&self) -> u32 {
+        self.fs_handle
+    }
+
     /// Connect to `fs_srv` and attach a shared 4 KiB zero-copy transfer window.
     pub fn connect(fs_handle: u32) -> Result<Self, i64> {
         let reply_ep = ipc_create(EndpointRights::all());

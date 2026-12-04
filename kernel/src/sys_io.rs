@@ -71,25 +71,7 @@ pub fn sys_read_console(buf_ptr: u64, len: u64, blocking: u64) -> i64 {
         return ERR_BAD_ADDRESS;
     }
     let mut kbuf = [0u8; 256];
-    let mut count = 0usize;
-    loop {
-        if let Some(b) = runtime::try_read_console_byte() {
-            kbuf[count] = b;
-            count += 1;
-            while count < max_len {
-                let Some(next) = runtime::try_read_console_byte() else {
-                    break;
-                };
-                kbuf[count] = next;
-                count += 1;
-            }
-            break;
-        }
-        if blocking == 0 {
-            break;
-        }
-        runtime::sleep_ticks(1);
-    }
+    let count = runtime::read_input_bytes(&mut kbuf[..max_len], blocking != 0);
     if count > 0 {
         // SAFETY: `[buf_ptr, buf_ptr + count)` is verified user space mapped `USER | WRITE`.
         unsafe {

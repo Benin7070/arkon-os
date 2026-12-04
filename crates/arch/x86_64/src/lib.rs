@@ -39,6 +39,7 @@ impl X86_64 {
         hz: u32,
     ) {
         let madt = acpi::parse_madt(mapper, alloc, phys_mem, hhdm, rsdp_addr);
+        apic::set_isa_gsis(madt.isa_gsi);
         ioapic::init(mapper, alloc, phys_mem, madt.ioapic_phys);
         apic::init_bsp(mapper, alloc, phys_mem, bsp_lapic_id, hz);
     }
@@ -198,12 +199,18 @@ impl Platform for X86_64 {
     }
 
     fn register_irq_handler(irq: u8, handler: fn(u8)) {
-        idt::register_irq_handler(irq, handler);
+        let gsi = if irq < 16 { apic::isa_gsi(irq) } else { irq };
+        idt::register_irq_handler(gsi, handler);
     }
 
     fn unmask_irq(irq: u8) {
         let bsp = apic::lapic_id_of(0);
-        ioapic::route_gsi(irq, (idt::IRQ_IOAPIC_BASE + irq as usize) as u8, bsp, true);
+        if irq < 16 {
+            let gsi = apic::isa_gsi(irq);
+            ioapic::route_gsi(gsi, (idt::IRQ_IOAPIC_BASE + gsi as usize) as u8, bsp, false);
+        } else {
+            ioapic::route_gsi(irq, (idt::IRQ_IOAPIC_BASE + irq as usize) as u8, bsp, true);
+        }
     }
 
     fn send_reschedule_ipi(target_cpu: usize) {

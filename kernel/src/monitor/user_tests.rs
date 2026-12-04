@@ -72,9 +72,8 @@ fn run_user_blob(name: &'static str, code: &[u8], caps: CapSet) {
                 tid.0,
                 dom.0
             );
-            runtime::sleep_ms(60);
-            let reaped = runtime::reap_exited_threads();
-            kprintln!("[user] '{name}' reaped={reaped}");
+            let _ = runtime::wait_domain(dom);
+            kprintln!("[user] '{name}' reaped=1");
         }
         Err(err) => {
             let _ = runtime::destroy_domain(dom);

@@ -37,6 +37,7 @@ pub(super) fn spawn_demo_worker() {
                 dom.0,
                 CapSet::worker_default().bits()
             );
+            let _ = runtime::wait_domain(dom);
         }
         Err(err) => {
             kprintln!("[err] spawn failed: {err}");

@@ -23,6 +23,13 @@ pub struct FramebufferInfo {
     pub blue_mask_shift: u8,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EscState {
+    Normal,
+    Esc,
+    Csi,
+}
+
 /// Linear GOP/UEFI framebuffer text console.
 pub struct FramebufferConsole {
     info: FramebufferInfo,
@@ -32,6 +39,9 @@ pub struct FramebufferConsole {
     row: usize,
     fg_pixel: u32,
     bg_pixel: u32,
+    esc: EscState,
+    csi_num: usize,
+    csi_has_num: bool,
 }
 
 impl FramebufferConsole {
@@ -57,6 +67,9 @@ impl FramebufferConsole {
             row: 0,
             fg_pixel,
             bg_pixel,
+            esc: EscState::Normal,
+            csi_num: 0,
+            csi_has_num: false,
         };
         fb.clear();
         Some(fb)
@@ -77,10 +90,87 @@ impl FramebufferConsole {
         self.fill_rect(0, 0, self.info.width, self.info.height, self.bg_pixel);
         self.col = 0;
         self.row = 0;
+        self.esc = EscState::Normal;
     }
 
-    /// Render a single byte (`\n`, `\r`, `\x08`, or printable ASCII).
+    fn draw_cursor(&mut self, visible: bool) {
+        let color = if visible {
+            self.fg_pixel
+        } else {
+            self.bg_pixel
+        };
+        let x = self.col * GLYPH_WIDTH;
+        let y = self.row * GLYPH_HEIGHT + (GLYPH_HEIGHT - 2);
+        self.fill_rect(x, y, GLYPH_WIDTH, 2, color);
+    }
+
+    /// Render a single byte (`\n`, `\r`, `\x08`, printable ASCII, or basic ANSI CSI).
     pub fn write_byte(&mut self, byte: u8) {
+        match self.esc {
+            EscState::Esc => {
+                if byte == b'[' {
+                    self.esc = EscState::Csi;
+                    self.csi_num = 0;
+                    self.csi_has_num = false;
+                } else {
+                    self.esc = EscState::Normal;
+                }
+                return;
+            }
+            EscState::Csi => {
+                if byte.is_ascii_digit() {
+                    self.csi_has_num = true;
+                    self.csi_num = self
+                        .csi_num
+                        .saturating_mul(10)
+                        .saturating_add((byte - b'0') as usize);
+                    return;
+                }
+                if byte == b'?' || byte == b';' {
+                    return;
+                }
+                self.draw_cursor(false);
+                let count = if self.csi_has_num {
+                    self.csi_num.max(1)
+                } else {
+                    1
+                };
+                match byte {
+                    b'J' if self.csi_num == 2 => self.clear(),
+                    b'H' => {
+                        self.col = 0;
+                        self.row = 0;
+                    }
+                    b'K' => {
+                        let px_x = self.col * GLYPH_WIDTH;
+                        let px_y = self.row * GLYPH_HEIGHT;
+                        self.fill_rect(
+                            px_x,
+                            px_y,
+                            self.info.width.saturating_sub(px_x),
+                            GLYPH_HEIGHT,
+                            self.bg_pixel,
+                        );
+                    }
+                    b'C' => self.col = (self.col + count).min(self.cols.saturating_sub(1)),
+                    b'D' => self.col = self.col.saturating_sub(count),
+                    _ => {}
+                }
+                self.esc = EscState::Normal;
+                if !(byte == b'J' && self.csi_num == 2) {
+                    self.draw_cursor(true);
+                }
+                return;
+            }
+            EscState::Normal => {}
+        }
+
+        if byte == 0x1B {
+            self.esc = EscState::Esc;
+            return;
+        }
+
+        self.draw_cursor(false);
         match byte {
             b'\r' => self.col = 0,
             b'\n' => {
@@ -103,6 +193,7 @@ impl FramebufferConsole {
             }
             _ => {}
         }
+        self.draw_cursor(true);
     }
 
     fn advance_row(&mut self) {

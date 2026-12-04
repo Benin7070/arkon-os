@@ -12,6 +12,7 @@ members = [
     "crates/core/fs",
     "crates/drivers/pci",
     "crates/drivers/fb_console",
+    "crates/drivers/ps2",
     "crates/drivers/virtio_blk",
 ]
 default-members = [
@@ -24,6 +25,7 @@ default-members = [
     "crates/core/fs",
     "crates/drivers/pci",
     "crates/drivers/fb_console",
+    "crates/drivers/ps2",
     "crates/drivers/virtio_blk",
 ]
 
@@ -40,6 +42,7 @@ ipc = { path = "crates/core/ipc" }
 elf = { path = "crates/core/elf" }
 pci = { path = "crates/drivers/pci" }
 fb_console = { path = "crates/drivers/fb_console" }
+ps2 = { path = "crates/drivers/ps2" }
 virtio_blk = { path = "crates/drivers/virtio_blk" }
 arch_x86_64 = { path = "crates/arch/x86_64" }
 

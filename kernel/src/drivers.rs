@@ -7,6 +7,7 @@ use hal::block::{BlockDevice, BlockError, SECTOR_SIZE};
 use hal::mem::{HhdmOffset, HhdmPhysMemory};
 use hal::task::ThreadId;
 use pci::PciDeviceInfo;
+use ps2::Ps2Keyboard;
 use virtio_blk::{MAX_DMA_SECTORS, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT, VirtioBlk};
 
 use crate::{CurrentPlatform, kprintln, runtime};
@@ -35,9 +36,12 @@ static PCI_REG: IrqLock<PciRegistry> = IrqLock::new(PciRegistry::empty());
 static BLK_BUSY: AtomicBool = AtomicBool::new(false);
 static BLK_WAITER: IrqLock<Option<ThreadId>> = IrqLock::new(None);
 static BLK_IRQS: AtomicU64 = AtomicU64::new(0);
+static PS2_IRQS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_arch = "x86_64")]
 static BLK_DEV: IrqLock<Option<VirtioBlk<X86PortIo, HhdmPhysMemory>>> = IrqLock::new(None);
+#[cfg(target_arch = "x86_64")]
+static PS2_KBD: IrqLock<Ps2Keyboard> = IrqLock::new(Ps2Keyboard::new());
 
 fn virtio_blk_irq_handler(_gsi: u8) {
     #[cfg(target_arch = "x86_64")]
@@ -50,6 +54,34 @@ fn virtio_blk_irq_handler(_gsi: u8) {
             }
         }
     }
+}
+
+fn ps2_irq_handler(_gsi: u8) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut out = [0u8; 32];
+        let mut len = 0usize;
+        PS2_KBD.with(|kbd| {
+            for _ in 0..16 {
+                let Some(seq) = kbd.poll_scancode(&X86PortIo) else {
+                    break;
+                };
+                let slice = seq.as_slice();
+                if len + slice.len() <= out.len() {
+                    out[len..len + slice.len()].copy_from_slice(slice);
+                    len += slice.len();
+                }
+            }
+        });
+        PS2_IRQS.fetch_add(1, Ordering::Relaxed);
+        if len > 0 {
+            runtime::push_input_bytes(&out[..len]);
+        }
+    }
+}
+
+fn com1_irq_handler(_gsi: u8) {
+    runtime::drain_serial_input();
 }
 
 /// Enumerate PCI devices and initialize supported hardware drivers.
@@ -72,6 +104,11 @@ pub fn init(hhdm: Option<HhdmOffset>) {
         }
 
         PCI_REG.with(|slot| *slot = reg);
+        PS2_KBD.with(|kbd| kbd.init(&X86PortIo));
+        CurrentPlatform::register_irq_handler(1, ps2_irq_handler);
+        CurrentPlatform::unmask_irq(1);
+        CurrentPlatform::register_irq_handler(4, com1_irq_handler);
+        CurrentPlatform::unmask_irq(4);
     }
 }
 
@@ -136,6 +173,10 @@ fn init_virtio_blk(dev: PciDeviceInfo, hhdm: HhdmOffset) {
 
 pub fn irq_count() -> u64 {
     BLK_IRQS.load(Ordering::Relaxed)
+}
+
+pub fn ps2_irq_count() -> u64 {
+    PS2_IRQS.load(Ordering::Relaxed)
 }
 
 pub fn block_sector_count() -> Option<u64> {

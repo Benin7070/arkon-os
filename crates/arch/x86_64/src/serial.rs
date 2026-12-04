@@ -33,6 +33,7 @@ impl EarlyConsole for Com1 {
             outb(Self::BASE + 3, 0x03); // 8N1
             outb(Self::BASE + 2, 0xC7); // Enable FIFO
             outb(Self::BASE + 4, 0x0B); // IRQs enabled, RTS/DSR set
+            outb(Self::BASE + 1, 0x01); // Enable Received Data Available interrupt (IRQ4)
         }
     }
 

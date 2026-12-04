@@ -1,6 +1,7 @@
 //! Interrupt-safe kernel runtime wiring memory, domains, priority scheduler, IPC, and console.
 
 mod domains;
+mod input;
 mod ipc_rt;
 mod tasking;
 mod vmm_user;
@@ -20,15 +21,17 @@ pub use domains::{
     create_domain, create_user_domain, destroy_domain, domain_alloc_frame, domain_free_frame,
     domain_info, map_user_image, require_cap,
 };
+pub use input::{push_input_bytes, read_input_bytes};
 pub use ipc_rt::{
     ipc_close_handle, ipc_create_endpoint, ipc_grant_handle, ipc_recv, ipc_send, ipc_stats,
     shm_create_handle,
 };
 pub use tasking::{
     TIMER_HZ, block_current_io_locked, current_domain, current_thread_id, exit_current_thread,
-    finish_context_switch, init_ap_idle, init_idle_thread, on_schedule_trap, reap_exited_threads,
-    sched_snapshot, sched_stats, sleep_ms, sleep_ticks, spawn_elf_app, spawn_thread,
-    spawn_user_thread, terminate_faulting_user_thread, wait_domain, wake_thread_and_nudge,
+    exit_current_thread_with_code, finish_context_switch, init_ap_idle, init_idle_thread,
+    on_schedule_trap, reap_exited_threads, sched_snapshot, sched_stats, sleep_ms, sleep_ticks,
+    spawn_elf_app, spawn_thread, spawn_user_thread, terminate_faulting_user_thread, wait_domain,
+    wake_thread_and_nudge,
 };
 pub use vmm_user::{mmap_user_pages, munmap_user_pages, shm_map_user, shm_unmap_user};
 
@@ -129,10 +132,28 @@ pub fn init_memory(
 }
 
 pub fn try_read_console_byte() -> Option<u8> {
-    CONSOLE.with(|slot| {
-        let sink = slot.as_mut().expect("console initialized");
-        sink.serial.try_read_byte()
-    })
+    input::try_pop_input_byte()
+}
+
+pub fn drain_serial_input() {
+    let mut tmp = [0u8; 32];
+    let n = CONSOLE.with(|slot| {
+        let Some(sink) = slot.as_mut() else {
+            return 0;
+        };
+        let mut count = 0usize;
+        while count < tmp.len() {
+            let Some(b) = sink.serial.try_read_byte() else {
+                break;
+            };
+            tmp[count] = b;
+            count += 1;
+        }
+        count
+    });
+    if n > 0 {
+        push_input_bytes(&tmp[..n]);
+    }
 }
 
 pub fn console_write_byte(byte: u8) {

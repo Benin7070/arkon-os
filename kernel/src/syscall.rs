@@ -38,8 +38,9 @@ pub fn handle_syscall(num: u64, arg0: u64, arg1: u64, arg2: u64) -> i64 {
         SyscallNumber::Exit => {
             let tid = runtime::current_thread_id().0;
             let dom = runtime::current_domain().0;
-            kprintln!("[user] th#{tid} (dom#{dom}) exited with status={arg0}");
-            runtime::exit_current_thread();
+            let code = arg0 as i32;
+            kprintln!("[user] th#{tid} (dom#{dom}) exited with status={code}");
+            runtime::exit_current_thread_with_code(code);
         }
         SyscallNumber::GetTid => runtime::current_thread_id().0 as i64,
         SyscallNumber::IpcSend => sys_ipc_send(arg0, arg1),
@@ -233,9 +234,42 @@ fn sys_spawn(args_ptr: u64) -> i64 {
         return ERR_INVALID_ARG;
     };
 
-    let Some((static_name, elf_bytes)) = initrd::find_entry(name) else {
+    if args.args_len as usize > hal::syscall::SPAWN_MAX_ARGS {
         return ERR_INVALID_ARG;
-    };
+    }
+    let proc_args_len = args.args_len as usize;
+    if proc_args_len > 0 && !validate_user_range(args.args_ptr, proc_args_len, false) {
+        return ERR_BAD_ADDRESS;
+    }
+    let mut proc_args_buf = [0u8; hal::syscall::SPAWN_MAX_ARGS];
+    if proc_args_len > 0 {
+        // SAFETY: `[args.args_ptr, args.args_ptr + proc_args_len)` is verified user memory.
+        let s = unsafe { core::slice::from_raw_parts(args.args_ptr as *const u8, proc_args_len) };
+        proc_args_buf[..proc_args_len].copy_from_slice(s);
+    }
+
+    let mut bootstrap_buf: [(HandleId, EndpointRights); hal::syscall::SPAWN_MAX_HANDLES] = [
+        (HandleId(0), EndpointRights::empty()),
+        (HandleId(0), EndpointRights::empty()),
+    ];
+    let mut bootstrap_cnt = 0usize;
+    for i in 0..hal::syscall::SPAWN_MAX_HANDLES {
+        let h = args.bootstrap_handles[i];
+        if h == NO_HANDLE {
+            continue;
+        }
+        if runtime::require_cap(Cap::Ipc).is_err() {
+            return ERR_PERMISSION_DENIED;
+        }
+        let Ok(h_idx) = u16::try_from(h) else {
+            return ERR_IPC_FAILED;
+        };
+        bootstrap_buf[bootstrap_cnt] = (
+            HandleId(h_idx),
+            EndpointRights::from_bits_truncate(args.bootstrap_rights[i]),
+        );
+        bootstrap_cnt += 1;
+    }
 
     let caller_caps = runtime::domain_info(runtime::current_domain())
         .map(|d| d.caps)
@@ -247,22 +281,43 @@ fn sys_spawn(args_ptr: u64) -> i64 {
         (args.quota_frames as usize).min(256)
     };
 
-    let bootstrap = if args.bootstrap_handle == NO_HANDLE {
-        None
-    } else {
-        if runtime::require_cap(Cap::Ipc).is_err() {
-            return ERR_PERMISSION_DENIED;
+    let spawn_res = if args.elf_len > 0 {
+        let elf_len = args.elf_len as usize;
+        if elf_len > hal::syscall::SPAWN_MAX_ELF_BYTES || args.elf_ptr == 0 {
+            return ERR_INVALID_ARG;
         }
-        let Ok(h_idx) = u16::try_from(args.bootstrap_handle) else {
-            return ERR_IPC_FAILED;
+        if !validate_user_range(args.elf_ptr, elf_len, false) {
+            return ERR_BAD_ADDRESS;
+        }
+        let mut elf_copy = alloc::vec![0u8; elf_len];
+        // SAFETY: `[args.elf_ptr, args.elf_ptr + elf_len)` is verified user memory.
+        let src = unsafe { core::slice::from_raw_parts(args.elf_ptr as *const u8, elf_len) };
+        elf_copy.copy_from_slice(src);
+        let res = runtime::spawn_elf_app(
+            "disk-elf",
+            &elf_copy,
+            &proc_args_buf[..proc_args_len],
+            effective_caps,
+            quota,
+            &bootstrap_buf[..bootstrap_cnt],
+        );
+        elf_copy.fill(0);
+        res
+    } else {
+        let Some((static_name, elf_bytes)) = initrd::find_entry(name) else {
+            return ERR_INVALID_ARG;
         };
-        Some((
-            HandleId(h_idx),
-            EndpointRights::from_bits_truncate(args.bootstrap_rights),
-        ))
+        runtime::spawn_elf_app(
+            static_name,
+            elf_bytes,
+            &proc_args_buf[..proc_args_len],
+            effective_caps,
+            quota,
+            &bootstrap_buf[..bootstrap_cnt],
+        )
     };
 
-    match runtime::spawn_elf_app(static_name, elf_bytes, effective_caps, quota, bootstrap) {
+    match spawn_res {
         Ok((dom, _tid)) => dom.0 as i64,
         Err(_) => ERR_INVALID_ARG,
     }
@@ -279,6 +334,5 @@ fn sys_wait_domain(raw_dom: u64) -> i64 {
     if target.0 == 0 || target == runtime::current_domain() {
         return ERR_INVALID_ARG;
     }
-    runtime::wait_domain(target);
-    0
+    runtime::wait_domain(target) as i64
 }

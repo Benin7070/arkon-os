@@ -21,6 +21,7 @@ const CORE_CRATES: &[&str] = &[
     "fs",
     "pci",
     "fb_console",
+    "ps2",
     "virtio_blk",
 ];
 

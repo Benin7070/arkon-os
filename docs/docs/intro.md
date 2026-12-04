@@ -59,6 +59,7 @@ npm --prefix docs run build
 - **[Hardware Drivers (PCI, Framebuffer, VirtIO-Blk)](/subsystems/drivers-pci-fb-virtio):** HAL-bounded PCI enumeration, linear framebuffer console, and batched VirtIO DMA.
 - **[ArkonFS Persistent Storage & Model C Stack](/subsystems/arkonfs-and-storage):** On-disk layout, scrub-on-unlink, Ring 3 `fs_srv`, and zero-copy `Shm` I/O.
 - **[SMP, APIC/IOAPIC & Interrupt-Driven Drivers](/subsystems/smp-and-irq-drivers):** Multi-core bring-up, LAPIC timer, IOAPIC GSI routing, IPIs, and IRQ-driven block completions.
+- **[PS/2 Keyboard Input & Interactive Terminal](/subsystems/ps2-and-interactive-terminal):** ISA IRQ1 PS/2 keyboard driver, interrupt-driven console input ring, and cursor/CSI framebuffer terminal.
 
 ### Userspace & Services
 - **[ELF64 Loader, Initrd & Userspace SDK](/userspace/elf-loader-and-initrd):** `W^X` ELF64 parser, USTAR `initrd.tar`, and isolated `user/` workspace.

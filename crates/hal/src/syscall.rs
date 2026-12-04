@@ -86,24 +86,39 @@ pub const PROT_READ: u64 = 1 << 0;
 pub const PROT_WRITE: u64 = 1 << 1;
 pub const PROT_EXEC: u64 = 1 << 2;
 
+/// Maximum command-line argument string length passed via [`SpawnArgs`].
+pub const SPAWN_MAX_ARGS: usize = 256;
+/// Maximum user-supplied ELF64 buffer size copied via [`SpawnArgs`] (`512 KiB`).
+pub const SPAWN_MAX_ELF_BYTES: usize = 512 * 1024;
+/// Maximum number of attenuated IPC handles atomically transferred on spawn.
+pub const SPAWN_MAX_HANDLES: usize = 2;
+
 /// Parameters passed to [`SyscallNumber::Spawn`].
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct SpawnArgs {
-    /// Pointer to UTF-8 binary name in initrd.
+    /// Pointer to UTF-8 application name (`1..=64` bytes).
     pub name_ptr: u64,
-    /// Length of binary name in bytes (`1..=64`).
+    /// Length of application name in bytes (`1..=64`).
     pub name_len: u64,
+    /// Optional user pointer to an ELF64 image buffer (`0` = resolve `name` in boot `initrd`).
+    pub elf_ptr: u64,
+    /// Length of caller-supplied ELF64 image (`0` = use boot `initrd`).
+    pub elf_len: u64,
+    /// Optional UTF-8 command-line argument payload (`0` = none).
+    pub args_ptr: u64,
+    /// Length of argument payload (`<= SPAWN_MAX_ARGS`).
+    pub args_len: u64,
     /// Requested `CapSet` bits (attenuated by caller's capabilities).
     pub caps: u32,
     /// Memory quota in 4 KiB frames (`0` defaults to 64).
     pub quota_frames: u32,
-    /// Optional handle in caller to atomically attenuate and pass as child `HandleId(0)` (`-1` if none).
-    pub bootstrap_handle: i32,
-    /// `EndpointRights` mask applied when granting `bootstrap_handle`.
-    pub bootstrap_rights: u8,
+    /// Optional caller handles to atomically attenuate and pass as child `HandleId(0..2)` (`NO_HANDLE` if unused).
+    pub bootstrap_handles: [i32; SPAWN_MAX_HANDLES],
+    /// `EndpointRights` masks applied when granting each entry in `bootstrap_handles`.
+    pub bootstrap_rights: [u8; SPAWN_MAX_HANDLES],
     /// Alignment padding (set to 0).
-    pub _pad: [u8; 3],
+    pub _pad: [u8; 6],
 }
 
 /// Negative error codes returned from syscalls (`< 0` indicates error).

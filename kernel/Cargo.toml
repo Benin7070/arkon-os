@@ -12,6 +12,7 @@ ipc.workspace = true
 limine.workspace = true
 mm.workspace = true
 pci.workspace = true
+ps2.workspace = true
 sched.workspace = true
 virtio_blk.workspace = true
 

@@ -38,6 +38,24 @@ static TLB_ACKS: AtomicUsize = AtomicUsize::new(0);
 
 static CPU_LAPIC_IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static LAPIC_TO_CPU: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
+static ISA_GSI: [AtomicU8; 16] = [
+    AtomicU8::new(0),
+    AtomicU8::new(1),
+    AtomicU8::new(2),
+    AtomicU8::new(3),
+    AtomicU8::new(4),
+    AtomicU8::new(5),
+    AtomicU8::new(6),
+    AtomicU8::new(7),
+    AtomicU8::new(8),
+    AtomicU8::new(9),
+    AtomicU8::new(10),
+    AtomicU8::new(11),
+    AtomicU8::new(12),
+    AtomicU8::new(13),
+    AtomicU8::new(14),
+    AtomicU8::new(15),
+];
 
 #[inline]
 unsafe fn read_reg(offset: usize) -> u32 {
@@ -84,6 +102,20 @@ pub fn register_cpu(cpu_id: usize, lapic_id: u32) {
 /// Mark total online CPU count once APs come online.
 pub fn set_online_cpus(count: usize) {
     ONLINE_CPUS.store(count.clamp(1, MAX_CPUS), Ordering::Release);
+}
+
+/// Record ISA-to-GSI mappings extracted from ACPI MADT.
+pub fn set_isa_gsis(map: [u8; 16]) {
+    for (idx, gsi) in map.into_iter().enumerate() {
+        ISA_GSI[idx].store(gsi, Ordering::Release);
+    }
+}
+
+/// Return the IOAPIC GSI corresponding to legacy ISA IRQ `irq`.
+pub fn isa_gsi(irq: u8) -> u8 {
+    ISA_GSI
+        .get(irq as usize)
+        .map_or(irq, |g| g.load(Ordering::Acquire))
 }
 
 /// Map LAPIC MMIO uncached, register BSP, calibrate periodic timer via PIT Ch2, and start it.

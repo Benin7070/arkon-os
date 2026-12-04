@@ -218,8 +218,9 @@ fn print_cpus<P: Platform>() {
     let mut table = [None; MAX_THREADS];
     let _ = runtime::sched_snapshot(&mut table);
     kprintln!(
-        "[smp] online_cpus={online} active_cpu={me} blk_irqs={}",
-        drivers::irq_count()
+        "[smp] online_cpus={online} active_cpu={me} blk_irqs={} ps2_irqs={}",
+        drivers::irq_count(),
+        drivers::ps2_irq_count()
     );
     for (slot, tcb) in table.iter().enumerate() {
         if slot < online

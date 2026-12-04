@@ -56,6 +56,7 @@ dependencies = [
  "limine",
  "mm",
  "pci",
+ "ps2",
  "sched",
  "virtio_blk",
 ]
@@ -78,6 +79,13 @@ dependencies = [
 
 [[package]]
 name = "pci"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
+name = "ps2"
 version = "0.1.0"
 dependencies = [
  "hal",
