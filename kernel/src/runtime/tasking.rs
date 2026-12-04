@@ -1,4 +1,4 @@
-//! Preemptive priority scheduler glue, guard-paged thread stacks, and thread lifecycle.
+//! SMP preemptive priority scheduler glue, guard-paged thread stacks, and thread lifecycle.
 
 use core::cell::UnsafeCell;
 
@@ -26,7 +26,7 @@ const IDLE_STACK_SIZE: usize = 8192;
 #[repr(C, align(16))]
 struct IdleStack([u8; IDLE_STACK_SIZE]);
 struct SyncIdleStack(UnsafeCell<IdleStack>);
-// SAFETY: accessed once during single-core init and exclusively by thread#0 (`idle`).
+// SAFETY: accessed once during BSP init and exclusively by thread#0 (`idle-0`).
 unsafe impl Sync for SyncIdleStack {}
 
 static IDLE_STACK: SyncIdleStack = SyncIdleStack(UnsafeCell::new(IdleStack([0; IDLE_STACK_SIZE])));
@@ -40,26 +40,64 @@ extern "C" fn idle_thread_entry(_arg: usize) -> ! {
 
 pub fn init_idle_thread() {
     let stack_top = (IDLE_STACK.0.get() as usize) + IDLE_STACK_SIZE;
-    // SAFETY: `IDLE_STACK` is static, 16-byte aligned, writable, and reserved for `idle`.
+    // SAFETY: `IDLE_STACK` is static, 16-byte aligned, writable, and reserved for `idle-0`.
     let saved_sp = unsafe { CurrentPlatform::prepare_task_stack(stack_top, idle_thread_entry, 0) };
-    SCHED.with(|s| s.init_idle(saved_sp));
+    SCHED.with(|s| s.init_idle_on(0, saved_sp));
+}
+
+pub fn init_ap_idle(cpu_id: usize) {
+    SCHED.with(|s| s.init_idle_on(cpu_id, 0));
 }
 
 pub fn current_domain() -> DomainId {
-    SCHED.with(|s| s.current_thread().domain)
+    let cpu = CurrentPlatform::cpu_id();
+    SCHED.with(|s| s.current_thread_on(cpu).domain)
 }
 
 pub fn current_thread_id() -> ThreadId {
-    SCHED.with(|s| s.current_thread().id)
+    let cpu = CurrentPlatform::cpu_id();
+    SCHED.with(|s| s.current_thread_on(cpu).id)
 }
 
 pub(super) fn with_scheduler<R>(f: impl FnOnce(&mut Scheduler) -> R) -> R {
     SCHED.with(f)
 }
 
+/// Nudge another idle core via reschedule IPI if one is sleeping while work awaits.
+pub(super) fn maybe_nudge_idle_cpu() {
+    let cpu = CurrentPlatform::cpu_id();
+    if let Some(target) = SCHED.with(|s| s.idle_cpu_to_nudge(cpu)) {
+        CurrentPlatform::send_reschedule_ipi(target);
+    }
+}
+
+/// Block the calling thread on `WaitReason::Io` under caller-verified condition.
+pub fn block_current_io_locked() {
+    let cpu = CurrentPlatform::cpu_id();
+    SCHED.with(|s| {
+        let _ = s.block_current_on(cpu, WaitReason::Io, None);
+    });
+}
+
+/// Wake `tid` (e.g. from device IRQ handler) and nudge an idle remote core if needed.
+pub fn wake_thread_and_nudge(tid: ThreadId) {
+    let cpu = CurrentPlatform::cpu_id();
+    let nudge = SCHED.with(|s| {
+        s.wake_thread(tid);
+        s.idle_cpu_to_nudge(cpu)
+    });
+    if let Some(target) = nudge {
+        CurrentPlatform::send_reschedule_ipi(target);
+    }
+}
+
 /// Block the current thread for `ticks` timer interrupts, yielding the CPU immediately.
 pub fn sleep_ticks(ticks: u64) {
-    let ok = SCHED.with(|s| s.block_current(WaitReason::Timer, Some(ticks)).is_ok());
+    let cpu = CurrentPlatform::cpu_id();
+    let ok = SCHED.with(|s| {
+        s.block_current_on(cpu, WaitReason::Timer, Some(ticks))
+            .is_ok()
+    });
     if ok {
         CurrentPlatform::yield_now();
     }
@@ -142,7 +180,7 @@ pub fn spawn_thread(
     // SAFETY: `stack_top` is backed by mapped RW/NX stack pages and 16-byte aligned.
     let saved_sp = unsafe { CurrentPlatform::prepare_task_stack(stack_top as usize, entry, arg) };
 
-    SCHED.with(|s| {
+    let res = SCHED.with(|s| {
         s.insert_at_slot(
             slot_idx,
             name,
@@ -156,7 +194,11 @@ pub fn spawn_thread(
             STACK_PAGES,
         )
         .map_err(|_| "scheduler slot race")
-    })
+    });
+    if res.is_ok() {
+        maybe_nudge_idle_cpu();
+    }
+    res
 }
 
 /// Spawn an unprivileged Ring 3 user thread inside an isolated `user_domain`.
@@ -187,7 +229,7 @@ pub fn spawn_user_thread(
         CurrentPlatform::prepare_user_stack(stack_top as usize, user_entry, user_stack_top, arg)
     };
 
-    SCHED.with(|s| {
+    let res = SCHED.with(|s| {
         s.insert_at_slot(
             slot_idx,
             name,
@@ -201,7 +243,11 @@ pub fn spawn_user_thread(
             STACK_PAGES,
         )
         .map_err(|_| "scheduler slot race")
-    })
+    });
+    if res.is_ok() {
+        maybe_nudge_idle_cpu();
+    }
+    res
 }
 
 /// Create an isolated domain, map `elf_bytes`, optionally grant `bootstrap`, and spawn its Ring 3 thread.
@@ -263,8 +309,9 @@ fn rollback_stack_pages(mem: &mut MemoryRuntime, stack_base: u64, pages: usize) 
 
 /// Mark the current thread exited and yield until the scheduler switches away.
 pub fn exit_current_thread() -> ! {
+    let cpu = CurrentPlatform::cpu_id();
     SCHED.with(|s| {
-        let _ = s.mark_current_exited();
+        let _ = s.mark_current_exited_on(cpu);
     });
     loop {
         CurrentPlatform::yield_now();
@@ -274,20 +321,23 @@ pub fn exit_current_thread() -> ! {
 
 /// Terminate a faulting user-mode thread from trap context and return the next thread's SP.
 pub fn terminate_faulting_user_thread(frame_rsp: usize) -> Option<usize> {
-    let ok = SCHED.with(|s| s.current_thread().is_user && s.mark_current_exited().is_ok());
+    let cpu = CurrentPlatform::cpu_id();
+    let ok =
+        SCHED.with(|s| s.current_thread_on(cpu).is_user && s.mark_current_exited_on(cpu).is_ok());
     if !ok {
         return None;
     }
     Some(on_schedule_trap(frame_rsp, false))
 }
 
-/// Unmap and zero-scrub stacks (and any isolated user address spaces) of exited threads.
+/// Unmap and zero-scrub stacks (and isolated user address spaces) of exited threads.
 pub fn reap_exited_threads() -> usize {
     let mut reaped = 0usize;
     while let Some(tcb) = SCHED.with(|s| s.take_exited()) {
         if tcb.stack_virt_base != 0 && tcb.stack_pages > 0 {
             let stack_base = tcb.stack_virt_base + (GUARD_PAGES as u64) * PAGE_SIZE;
             with_memory(|mem| rollback_stack_pages(mem, stack_base, tcb.stack_pages));
+            CurrentPlatform::broadcast_tlb_shootdown();
             domains::release_frames(tcb.owner_domain, tcb.stack_pages);
         }
         if tcb.domain.0 != 0 && !SCHED.with(|s| s.has_domain(tcb.domain)) {
@@ -308,9 +358,10 @@ pub fn sched_snapshot(out: &mut [Option<ThreadControlBlock>; MAX_THREADS]) -> us
     SCHED.with(|s| s.snapshot(out))
 }
 
-/// Timer / yield trap callback registered with [`Platform::init_timer`].
+/// Timer / yield / IPI trap callback registered with the platform.
 pub fn on_schedule_trap(current_sp: usize, from_timer: bool) -> usize {
-    let sw = SCHED.with(|s| s.schedule_from_trap(current_sp, from_timer));
+    let cpu = CurrentPlatform::cpu_id();
+    let sw = SCHED.with(|s| s.schedule_from_trap_on(cpu, current_sp, from_timer, true));
     if sw.next_kernel_stack_top != 0 {
         CurrentPlatform::set_kernel_stack_top(sw.next_kernel_stack_top);
     }
@@ -324,4 +375,10 @@ pub fn on_schedule_trap(current_sp: usize, from_timer: bool) -> usize {
     }
 
     sw.next_sp
+}
+
+/// Post-stack-switch hook invoked once hardware `SP` has left the outgoing stack.
+pub fn finish_context_switch() {
+    let cpu = CurrentPlatform::cpu_id();
+    SCHED.with(|s| s.finish_switch_on(cpu));
 }

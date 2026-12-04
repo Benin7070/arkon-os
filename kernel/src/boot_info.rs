@@ -1,5 +1,5 @@
 use hal::addr::{PhysAddr, VirtAddr};
-use hal::mem::{HhdmOffset, KernelImageBases, MemoryKind, MemoryRegion};
+use hal::mem::{HhdmOffset, KernelImageBases, MemoryKind, MemoryRegion, MemorySummary};
 use limine::memory_map::{Entry, EntryType};
 use limine::response::{ExecutableAddressResponse, HhdmResponse};
 
@@ -38,4 +38,22 @@ pub fn convert_kernel_bases(resp: &ExecutableAddressResponse) -> KernelImageBase
         phys_base: PhysAddr::new(resp.physical_base()),
         virt_base: VirtAddr::new(resp.virtual_base()),
     }
+}
+
+/// Convert Limine memory map entries into a bounded [`MemoryRegion`] buffer and summary.
+pub fn collect_memory_regions<const N: usize>(
+    entries: &[&Entry],
+    out: &mut [MemoryRegion; N],
+) -> (usize, MemorySummary) {
+    let mut summary = MemorySummary::default();
+    let mut count = 0usize;
+    for entry in entries {
+        let region = convert_entry(entry);
+        summary.record(region);
+        if count < out.len() {
+            out[count] = region;
+            count += 1;
+        }
+    }
+    (count, summary)
 }

@@ -1,14 +1,14 @@
-#![cfg_attr(not(test), no_std)]
+//! Bounded SMP-aware O(1) priority scheduler and capability isolation domains.
 
-//! Architecture-independent preemptive thread scheduler and capability isolation model.
-//!
-//! Built strictly on [`hal`] primitives with `O(1)` priority-bitmask dispatch and
-//! zero heap allocations inside interrupt/scheduling paths.
+#![cfg_attr(not(test), no_std)]
 
 pub mod isolation;
 pub mod scheduler;
+pub mod types;
 
 pub use isolation::{DomainInfo, DomainTable, MAX_DOMAINS};
-pub use scheduler::{
-    MAX_THREADS, SchedError, SchedStats, ScheduleSwitch, Scheduler, ThreadControlBlock,
+pub use scheduler::Scheduler;
+pub use types::{
+    AGING_INTERVAL_TICKS, AGING_SCAN_INTERVAL, MAX_THREADS, MONITOR_SLOT, SchedError, SchedStats,
+    ScheduleSwitch, ThreadControlBlock, WORKLOAD_START,
 };

@@ -1,22 +1,31 @@
-//! `x86_64` Interrupt Descriptor Table (IDT), exception dispatch, and IRQ/yield trapping.
+//! `x86_64` Interrupt Descriptor Table (IDT), SMP trap dispatch, and hardware IRQ routing.
 
-use core::arch::{asm, naked_asm};
+mod stubs;
+
+use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use hal::task::{ScheduleTickHandler, TaskEntry};
+
+use hal::task::{PostSwitchHandler, ScheduleTickHandler, TaskEntry};
 use hal::trap::{FaultHandler, FaultInfo};
 
+use crate::apic::{self, IPI_RESCHEDULE_VECTOR, IPI_TLB_VECTOR, SPURIOUS_VECTOR, TIMER_VECTOR};
 use crate::cpu::{halt_forever, read_cr2};
 use crate::gdt::{
     DOUBLE_FAULT_IST_INDEX, KERNEL_CODE_SEL, KERNEL_DATA_SEL, USER_CODE_SEL, USER_DATA_SEL,
 };
+use crate::paging::ActivePageMapper;
 use crate::pic;
 use crate::syscall::{SYSCALL_TRAP_VECTOR, dispatch_syscall};
+
+pub(crate) use stubs::common_trap_stub;
 
 const IDT_ENTRIES: usize = 256;
 const GATE_INTERRUPT_64: u8 = 0x8E;
 const YIELD_VECTOR: usize = 0x80;
+pub const IRQ_IOAPIC_BASE: usize = 48;
+pub const MAX_GSI_HANDLERS: usize = 24;
 const RFLAGS_INTERRUPT_ENABLE: u64 = 0x202;
 
 struct SyncCell<T>(UnsafeCell<T>);
@@ -101,131 +110,9 @@ static IDT: SyncCell<IdtTable> = SyncCell(UnsafeCell::new(IdtTable(
 )));
 static FAULT_HANDLER: AtomicUsize = AtomicUsize::new(0);
 static TICK_HANDLER: AtomicUsize = AtomicUsize::new(0);
-
-#[unsafe(naked)]
-pub(crate) extern "C" fn common_trap_stub() {
-    naked_asm!(
-        "push rax",
-        "push rbx",
-        "push rcx",
-        "push rdx",
-        "push rsi",
-        "push rdi",
-        "push rbp",
-        "push r8",
-        "push r9",
-        "push r10",
-        "push r11",
-        "push r12",
-        "push r13",
-        "push r14",
-        "push r15",
-        "mov rdi, rsp",
-        "mov rbp, rsp",
-        "and rsp, -16",
-        "call {dispatch}",
-        "mov rsp, rax",
-        "pop r15",
-        "pop r14",
-        "pop r13",
-        "pop r12",
-        "pop r11",
-        "pop r10",
-        "pop r9",
-        "pop r8",
-        "pop rbp",
-        "pop rdi",
-        "pop rsi",
-        "pop rdx",
-        "pop rcx",
-        "pop rbx",
-        "pop rax",
-        "add rsp, 16",
-        "iretq",
-        dispatch = sym trap_dispatch,
-    );
-}
-
-macro_rules! trap_no_err {
-    ($name:ident, $vec:expr) => {
-        #[unsafe(naked)]
-        extern "C" fn $name() {
-            naked_asm!(
-                "push 0",
-                "push {vec}",
-                "jmp {common}",
-                vec = const $vec,
-                common = sym common_trap_stub,
-            );
-        }
-    };
-}
-
-macro_rules! trap_with_err {
-    ($name:ident, $vec:expr) => {
-        #[unsafe(naked)]
-        extern "C" fn $name() {
-            naked_asm!(
-                "push {vec}",
-                "jmp {common}",
-                vec = const $vec,
-                common = sym common_trap_stub,
-            );
-        }
-    };
-}
-
-trap_no_err!(exc_0, 0);
-trap_no_err!(exc_1, 1);
-trap_no_err!(exc_2, 2);
-trap_no_err!(exc_3, 3);
-trap_no_err!(exc_4, 4);
-trap_no_err!(exc_5, 5);
-trap_no_err!(exc_6, 6);
-trap_no_err!(exc_7, 7);
-trap_with_err!(exc_8, 8);
-trap_no_err!(exc_9, 9);
-trap_with_err!(exc_10, 10);
-trap_with_err!(exc_11, 11);
-trap_with_err!(exc_12, 12);
-trap_with_err!(exc_13, 13);
-trap_with_err!(exc_14, 14);
-trap_no_err!(exc_15, 15);
-trap_no_err!(exc_16, 16);
-trap_with_err!(exc_17, 17);
-trap_no_err!(exc_18, 18);
-trap_no_err!(exc_19, 19);
-trap_no_err!(exc_20, 20);
-trap_with_err!(exc_21, 21);
-trap_no_err!(exc_22, 22);
-trap_no_err!(exc_23, 23);
-trap_no_err!(exc_24, 24);
-trap_no_err!(exc_25, 25);
-trap_no_err!(exc_26, 26);
-trap_no_err!(exc_27, 27);
-trap_no_err!(exc_28, 28);
-trap_with_err!(exc_29, 29);
-trap_with_err!(exc_30, 30);
-trap_no_err!(exc_31, 31);
-
-trap_no_err!(irq_0, 32);
-trap_no_err!(irq_1, 33);
-trap_no_err!(irq_2, 34);
-trap_no_err!(irq_3, 35);
-trap_no_err!(irq_4, 36);
-trap_no_err!(irq_5, 37);
-trap_no_err!(irq_6, 38);
-trap_no_err!(irq_7, 39);
-trap_no_err!(irq_8, 40);
-trap_no_err!(irq_9, 41);
-trap_no_err!(irq_10, 42);
-trap_no_err!(irq_11, 43);
-trap_no_err!(irq_12, 44);
-trap_no_err!(irq_13, 45);
-trap_no_err!(irq_14, 46);
-trap_no_err!(irq_15, 47);
-
-trap_no_err!(yield_trap, 0x80);
+static POST_SWITCH_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static GSI_HANDLERS: [AtomicUsize; MAX_GSI_HANDLERS] =
+    [const { AtomicUsize::new(0) }; MAX_GSI_HANDLERS];
 
 const fn has_error_code(vector: u8) -> bool {
     matches!(vector, 8 | 10 | 11 | 12 | 13 | 14 | 17 | 21 | 29 | 30)
@@ -261,21 +148,52 @@ const fn exception_name(vector: u8) -> &'static str {
     }
 }
 
+extern "C" fn post_switch_hook() {
+    let raw = POST_SWITCH_HANDLER.load(Ordering::Acquire);
+    if raw != 0 {
+        let handler: PostSwitchHandler = unsafe { core::mem::transmute(raw) };
+        handler();
+    }
+}
+
 extern "C" fn trap_dispatch(frame_rsp: usize) -> usize {
-    // SAFETY: `frame_rsp` points to the `TrapFrame` pushed by `common_trap_stub`.
     let frame = unsafe { &mut *(frame_rsp as *mut TrapFrame) };
     let vec = frame.vector as usize;
 
-    if vec == 32 {
+    if vec == usize::from(TIMER_VECTOR) {
+        apic::eoi();
         pic::send_eoi(0);
         return invoke_tick_handler(frame_rsp, true);
     }
     if (33..=47).contains(&vec) {
-        pic::send_eoi((vec - 32) as u8);
+        let irq = (vec - 32) as u8;
+        invoke_gsi_handler(irq);
+        pic::send_eoi(irq);
+        apic::eoi();
+        return frame_rsp;
+    }
+    if (IRQ_IOAPIC_BASE..IRQ_IOAPIC_BASE + MAX_GSI_HANDLERS).contains(&vec) {
+        let gsi = (vec - IRQ_IOAPIC_BASE) as u8;
+        invoke_gsi_handler(gsi);
+        apic::eoi();
         return frame_rsp;
     }
     if vec == YIELD_VECTOR {
         return invoke_tick_handler(frame_rsp, false);
+    }
+    if vec == usize::from(IPI_RESCHEDULE_VECTOR) {
+        apic::eoi();
+        return invoke_tick_handler(frame_rsp, false);
+    }
+    if vec == usize::from(IPI_TLB_VECTOR) {
+        let root = ActivePageMapper::current_root();
+        unsafe { ActivePageMapper::switch_root(root) };
+        apic::ack_tlb_shootdown();
+        apic::eoi();
+        return frame_rsp;
+    }
+    if vec == usize::from(SPURIOUS_VECTOR) {
+        return frame_rsp;
     }
     if vec as u64 == SYSCALL_TRAP_VECTOR {
         let ret = dispatch_syscall(frame.rax, frame.rdi, frame.rsi, frame.rdx);
@@ -283,7 +201,11 @@ extern "C" fn trap_dispatch(frame_rsp: usize) -> usize {
         return frame_rsp;
     }
 
-    let vector = vec as u8;
+    dispatch_exception(frame, frame_rsp)
+}
+
+fn dispatch_exception(frame: &TrapFrame, frame_rsp: usize) -> usize {
+    let vector = frame.vector as u8;
     let recoverable = vector == 3;
     let from_user = (frame.cs & 0x3) == 3;
     let info = FaultInfo {
@@ -305,7 +227,6 @@ extern "C" fn trap_dispatch(frame_rsp: usize) -> usize {
     } else {
         None
     };
-
     if let Some(next_sp) = override_sp {
         return next_sp;
     }
@@ -324,15 +245,33 @@ fn invoke_tick_handler(frame_rsp: usize, from_timer: bool) -> usize {
     handler(frame_rsp, from_timer)
 }
 
-/// Register the preemptive/yield context-switch callback.
+fn invoke_gsi_handler(gsi: u8) {
+    if let Some(slot) = GSI_HANDLERS.get(gsi as usize) {
+        let raw = slot.load(Ordering::Acquire);
+        if raw != 0 {
+            let handler: fn(u8) = unsafe { core::mem::transmute(raw) };
+            handler(gsi);
+        }
+    }
+}
+
 pub fn register_tick_handler(handler: ScheduleTickHandler) {
     TICK_HANDLER.store(handler as usize, Ordering::Release);
 }
 
+pub fn register_post_switch_handler(handler: PostSwitchHandler) {
+    POST_SWITCH_HANDLER.store(handler as usize, Ordering::Release);
+}
+
+pub fn register_irq_handler(gsi: u8, handler: fn(u8)) {
+    if let Some(slot) = GSI_HANDLERS.get(gsi as usize) {
+        slot.store(handler as usize, Ordering::Release);
+    }
+}
+
 unsafe fn write_initial_frame(frame_sp: usize, rip: u64, rsp: u64, cs: u16, ss: u16, arg: usize) {
     unsafe {
-        let frame_ptr = frame_sp as *mut TrapFrame;
-        frame_ptr.write(TrapFrame {
+        (frame_sp as *mut TrapFrame).write(TrapFrame {
             r15: 0,
             r14: 0,
             r13: 0,
@@ -359,16 +298,12 @@ unsafe fn write_initial_frame(frame_sp: usize, rip: u64, rsp: u64, cs: u16, ss: 
     }
 }
 
-/// Build an initial `TrapFrame` on `stack_top` so `iretq` enters `entry(arg)` with `IF=1`.
-///
 /// # Safety
 /// `stack_top` must be 16-byte aligned and backed by writable memory below it.
 pub unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize) -> usize {
     let aligned_top = stack_top & !0xF;
-    // Push dummy return address so `rsp % 16 == 8` on entry per SysV ABI.
     let task_rsp = aligned_top - size_of::<u64>();
     let frame_sp = task_rsp - size_of::<TrapFrame>();
-
     unsafe {
         (task_rsp as *mut u64).write(0);
         write_initial_frame(
@@ -380,12 +315,9 @@ pub unsafe fn prepare_task_stack(stack_top: usize, entry: TaskEntry, arg: usize)
             arg,
         );
     }
-
     frame_sp
 }
 
-/// Build an initial Ring 3 `TrapFrame` on `kernel_stack_top` targeting `user_entry` / `user_stack_top`.
-///
 /// # Safety
 /// `kernel_stack_top` must be 16-byte aligned and backed by writable kernel stack memory.
 pub unsafe fn prepare_user_stack(
@@ -394,8 +326,7 @@ pub unsafe fn prepare_user_stack(
     user_stack_top: usize,
     arg: usize,
 ) -> usize {
-    let aligned_kstack = kernel_stack_top & !0xF;
-    let frame_sp = aligned_kstack - size_of::<TrapFrame>();
+    let frame_sp = (kernel_stack_top & !0xF) - size_of::<TrapFrame>();
     unsafe {
         write_initial_frame(
             frame_sp,
@@ -409,31 +340,34 @@ pub unsafe fn prepare_user_stack(
     frame_sp
 }
 
-/// Install exception, PIC IRQ (`32..=47`), and yield (`0x80`) gates and load `IDTR`.
+/// Populate the shared IDT with exceptions, PIC/IOAPIC IRQs, IPIs, and load `IDTR`.
 pub fn init(fault_handler: FaultHandler) {
     FAULT_HANDLER.store(fault_handler as usize, Ordering::Release);
-
-    let exc_stubs: [extern "C" fn(); 32] = [
-        exc_0, exc_1, exc_2, exc_3, exc_4, exc_5, exc_6, exc_7, exc_8, exc_9, exc_10, exc_11,
-        exc_12, exc_13, exc_14, exc_15, exc_16, exc_17, exc_18, exc_19, exc_20, exc_21, exc_22,
-        exc_23, exc_24, exc_25, exc_26, exc_27, exc_28, exc_29, exc_30, exc_31,
-    ];
-    let irq_stubs: [extern "C" fn(); 16] = [
-        irq_0, irq_1, irq_2, irq_3, irq_4, irq_5, irq_6, irq_7, irq_8, irq_9, irq_10, irq_11,
-        irq_12, irq_13, irq_14, irq_15,
-    ];
-
     unsafe {
         let idt = &mut *IDT.0.get();
-        for (vec, stub) in exc_stubs.into_iter().enumerate() {
+        for (vec, stub) in stubs::exc_table().into_iter().enumerate() {
             let ist = if vec == 8 { DOUBLE_FAULT_IST_INDEX } else { 0 };
             idt.0[vec] = IdtEntry::new(stub as *const () as usize, ist);
         }
-        for (irq, stub) in irq_stubs.into_iter().enumerate() {
+        for (irq, stub) in stubs::pic_table().into_iter().enumerate() {
             idt.0[32 + irq] = IdtEntry::new(stub as *const () as usize, 0);
         }
-        idt.0[YIELD_VECTOR] = IdtEntry::new(yield_trap as *const () as usize, 0);
+        for (gsi, stub) in stubs::gsi_table().into_iter().enumerate() {
+            idt.0[IRQ_IOAPIC_BASE + gsi] = IdtEntry::new(stub as *const () as usize, 0);
+        }
+        idt.0[YIELD_VECTOR] = IdtEntry::new(stubs::yield_trap as *const () as usize, 0);
+        idt.0[usize::from(IPI_RESCHEDULE_VECTOR)] =
+            IdtEntry::new(stubs::ipi_resched as *const () as usize, 0);
+        idt.0[usize::from(IPI_TLB_VECTOR)] = IdtEntry::new(stubs::ipi_tlb as *const () as usize, 0);
+        idt.0[usize::from(SPURIOUS_VECTOR)] =
+            IdtEntry::new(stubs::apic_spurious as *const () as usize, 0);
+    }
+    load_idt();
+}
 
+/// Load the shared `IDTR` onto the calling secondary CPU (`AP`).
+pub fn load_idt() {
+    unsafe {
         let idtr = DescriptorTablePointer {
             limit: (size_of::<IdtTable>() - 1) as u16,
             base: IDT.0.get() as u64,

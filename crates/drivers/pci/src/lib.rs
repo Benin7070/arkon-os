@@ -24,6 +24,8 @@ pub struct PciDeviceInfo {
     pub revision: u8,
     pub header_type: u8,
     pub bars: [u32; 6],
+    pub irq_line: u8,
+    pub irq_pin: u8,
 }
 
 impl PciDeviceInfo {
@@ -76,10 +78,10 @@ pub fn enumerate<P: PciConfigIo>(pci: &P, out: &mut [Option<PciDeviceInfo>]) -> 
     count
 }
 
-/// Enable I/O space (`bit 0`), memory space (`bit 1`), and bus mastering (`bit 2`) on `addr`.
+/// Enable I/O space (`bit 0`), memory space (`bit 1`), bus mastering (`bit 2`), and INTx (`!bit 10`) on `addr`.
 pub fn enable_bus_master_and_io<P: PciConfigIo>(pci: &P, addr: PciAddress) {
     let cmd_status = pci.read_u32(addr.bus, addr.dev, addr.func, 0x04);
-    let updated = cmd_status | 0x07;
+    let updated = (cmd_status | 0x07) & !(1 << 10);
     if updated != cmd_status {
         pci.write_u32(addr.bus, addr.dev, addr.func, 0x04, updated);
     }
@@ -95,6 +97,7 @@ fn probe_function<P: PciConfigIo>(pci: &P, bus: u8, dev: u8, func: u8) -> Option
     let class_word = pci.read_u32(bus, dev, func, 0x08);
     let hdr_word = pci.read_u32(bus, dev, func, 0x0C);
     let header_type = ((hdr_word >> 16) & 0xFF) as u8;
+    let intr_word = pci.read_u32(bus, dev, func, 0x3C);
 
     let mut bars = [0u32; 6];
     if (header_type & 0x7F) == 0 {
@@ -113,6 +116,8 @@ fn probe_function<P: PciConfigIo>(pci: &P, bus: u8, dev: u8, func: u8) -> Option
         revision: (class_word & 0xFF) as u8,
         header_type,
         bars,
+        irq_line: (intr_word & 0xFF) as u8,
+        irq_pin: ((intr_word >> 8) & 0xFF) as u8,
     })
 }
 

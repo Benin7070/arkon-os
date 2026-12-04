@@ -1,0 +1,8 @@
+{
+  "label": "Kernel Subsystems",
+  "position": 3,
+  "link": {
+    "type": "generated-index",
+    "description": "Interrupt controllers, SMP scheduling, memory management, capability IPC, and block drivers."
+  }
+}

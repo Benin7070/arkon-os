@@ -8,6 +8,7 @@ mod drivers;
 mod initrd;
 mod monitor;
 mod runtime;
+mod smp;
 mod sys_io;
 mod syscall;
 
@@ -20,7 +21,8 @@ use hal::trap::FaultInfo;
 use limine::BaseRevision;
 use limine::request::{
     BootloaderInfoRequest, ExecutableAddressRequest, FramebufferRequest, HhdmRequest,
-    MemoryMapRequest, ModuleRequest, RequestsEndMarker, RequestsStartMarker,
+    MemoryMapRequest, ModuleRequest, MpRequest, RequestsEndMarker, RequestsStartMarker,
+    RsdpRequest,
 };
 use mm::{FrameAllocator, LockedHeap, map_heap_region};
 use monitor::SystemSnapshot;
@@ -72,6 +74,14 @@ static MODULE_REQUEST: ModuleRequest = ModuleRequest::new();
 static FRAMEBUFFER_REQUEST: FramebufferRequest = FramebufferRequest::new();
 
 #[used]
+#[unsafe(link_section = ".requests")]
+static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MP_REQUEST: MpRequest = MpRequest::new();
+
+#[used]
 #[unsafe(link_section = ".requests_end_marker")]
 static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
@@ -109,23 +119,6 @@ fn handle_cpu_fault(info: &FaultInfo, frame_rsp: usize) -> Option<usize> {
         kprintln!("[{kind}] fatal kernel CPU exception; halting");
     }
     None
-}
-
-fn collect_memory_regions(
-    entries: &[&limine::memory_map::Entry],
-    out: &mut [MemoryRegion; MAX_BOOT_REGIONS],
-) -> (usize, MemorySummary) {
-    let mut summary = MemorySummary::default();
-    let mut count = 0usize;
-    for entry in entries {
-        let region = boot_info::convert_entry(entry);
-        summary.record(region);
-        if count < out.len() {
-            out[count] = region;
-            count += 1;
-        }
-    }
-    (count, summary)
 }
 
 fn log_memory_map(regions: &[MemoryRegion], summary: &MemorySummary) {
@@ -189,7 +182,8 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
         kind: MemoryKind::Unknown,
     };
     let mut regions_buf = [empty_region; MAX_BOOT_REGIONS];
-    let (region_count, mem_summary) = collect_memory_regions(memmap_entries, &mut regions_buf);
+    let (region_count, mem_summary) =
+        boot_info::collect_memory_regions(memmap_entries, &mut regions_buf);
     let regions = &regions_buf[..region_count];
 
     let initrd_bytes = MODULE_REQUEST.get_response().and_then(|resp| {
@@ -303,24 +297,45 @@ fn kernel_main<P: Platform<Mapper = <CurrentPlatform as Platform>::Mapper>>() ->
                 }
 
                 runtime::init_memory(hhdm_off, alloc, mapper);
+
+                let rsdp_addr = RSDP_REQUEST.get_response().map_or(0, |r| r.address());
+                let mp_resp = MP_REQUEST.get_response();
+                let bsp_lapic = mp_resp.map_or(0, |m| m.bsp_lapic_id());
+                smp::init_bsp_interrupts(hhdm_off, rsdp_addr, bsp_lapic, runtime::TIMER_HZ);
+
                 drivers::init(Some(hhdm_off));
+
+                runtime::init_idle_thread();
+                P::register_post_switch_handler(runtime::finish_context_switch);
+                P::init_syscalls(syscall::handle_syscall);
+                P::init_timer(runtime::TIMER_HZ, runtime::on_schedule_trap);
+                #[cfg(target_arch = "x86_64")]
+                arch_x86_64::pic::disable();
+
+                smp::boot_application_processors(mp_resp, bsp_lapic, runtime::TIMER_HZ);
             }
             Err(err) => {
                 kprintln!("[err]  frame allocator init failed: {err:?}");
+                runtime::init_idle_thread();
+                P::register_post_switch_handler(runtime::finish_context_switch);
+                P::init_syscalls(syscall::handle_syscall);
+                P::init_timer(runtime::TIMER_HZ, runtime::on_schedule_trap);
             }
         }
     } else {
         kprintln!("[warn] skipping memory runtime (missing HHDM)");
         drivers::init(None);
+        runtime::init_idle_thread();
+        P::register_post_switch_handler(runtime::finish_context_switch);
+        P::init_syscalls(syscall::handle_syscall);
+        P::init_timer(runtime::TIMER_HZ, runtime::on_schedule_trap);
     }
 
-    runtime::init_idle_thread();
-    P::init_syscalls(syscall::handle_syscall);
-    P::init_timer(runtime::TIMER_HZ, runtime::on_schedule_trap);
     P::enable_interrupts();
     kprintln!(
-        "[sched] 4-band O(1) thread scheduler ({} Hz), ring 3 syscalls, and isolation domains enabled",
-        runtime::TIMER_HZ
+        "[sched] 4-band O(1) SMP scheduler ({} Hz, {} CPU(s)), ring 3 syscalls, and isolation domains enabled",
+        runtime::TIMER_HZ,
+        CurrentPlatform::cpu_count()
     );
 
     monitor::run_monitor::<P, _>(&snapshot, || {

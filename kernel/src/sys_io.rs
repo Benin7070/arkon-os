@@ -17,7 +17,9 @@ pub fn sys_block_info() -> i64 {
     if runtime::require_cap(Cap::BlockIo).is_err() {
         return ERR_PERMISSION_DENIED;
     }
-    drivers::with_block_device(|d| d.sector_count() as i64).unwrap_or(ERR_IO_FAILED)
+    drivers::block_sector_count()
+        .map(|s| s as i64)
+        .unwrap_or(ERR_IO_FAILED)
 }
 
 pub fn sys_block_read(lba: u64, buf_ptr: u64, sector_count: u64) -> i64 {
@@ -44,16 +46,16 @@ fn block_io(lba: u64, buf_ptr: u64, sector_count: u64, is_read: bool) -> i64 {
     let res = if is_read {
         // SAFETY: `buf_ptr` is verified canonical user space mapped `USER | WRITE` for `byte_len`.
         let dst = unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, byte_len) };
-        drivers::with_block_device(|d| d.read_sectors(lba, dst))
+        drivers::blk_read_sectors(lba, dst)
     } else {
         // SAFETY: `buf_ptr` is verified canonical user space mapped `USER` for `byte_len`.
         let src = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, byte_len) };
-        drivers::with_block_device(|d| d.write_sectors(lba, src))
+        drivers::blk_write_sectors(lba, src)
     };
 
     match res {
-        Some(Ok(())) => 0,
-        _ => ERR_IO_FAILED,
+        Ok(()) => 0,
+        Err(_) => ERR_IO_FAILED,
     }
 }
 

@@ -236,15 +236,20 @@ fn cmd_check(root: &Path) -> Result<(), String> {
     let tests_manifest = root.join("tests/Cargo.toml");
     if tests_manifest.exists() {
         run_step(
-            Command::new(&cargo)
-                .current_dir(root)
-                .args(["fmt", "--manifest-path", "tests/Cargo.toml", "--check"]),
+            Command::new(&cargo).current_dir(root).args([
+                "fmt",
+                "--manifest-path",
+                "tests/Cargo.toml",
+                "--check",
+            ]),
             "external tests fmt",
         )?;
         run_step(
-            Command::new(&cargo)
-                .current_dir(root)
-                .args(["test", "--manifest-path", "tests/Cargo.toml"]),
+            Command::new(&cargo).current_dir(root).args([
+                "test",
+                "--manifest-path",
+                "tests/Cargo.toml",
+            ]),
             "external tests",
         )?;
         run_step(
@@ -442,6 +447,7 @@ fn spawn_qemu(root: &Path, esp_dir: &Path, opts: &Options) -> Result<Child, Stri
     let mut qemu = Command::new(opts.arch.qemu_bin());
     qemu.current_dir(root)
         .args(["-machine", "q35"])
+        .args(["-smp", "2"])
         .args(["-m", "256M"])
         .args(["-bios", OVMF_BIOS])
         .args([

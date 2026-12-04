@@ -25,9 +25,10 @@ pub use ipc_rt::{
     shm_create_handle,
 };
 pub use tasking::{
-    TIMER_HZ, current_domain, current_thread_id, exit_current_thread, init_idle_thread,
-    on_schedule_trap, reap_exited_threads, sched_snapshot, sched_stats, sleep_ms, sleep_ticks,
-    spawn_elf_app, spawn_thread, spawn_user_thread, terminate_faulting_user_thread, wait_domain,
+    TIMER_HZ, block_current_io_locked, current_domain, current_thread_id, exit_current_thread,
+    finish_context_switch, init_ap_idle, init_idle_thread, on_schedule_trap, reap_exited_threads,
+    sched_snapshot, sched_stats, sleep_ms, sleep_ticks, spawn_elf_app, spawn_thread,
+    spawn_user_thread, terminate_faulting_user_thread, wait_domain, wake_thread_and_nudge,
 };
 pub use vmm_user::{mmap_user_pages, munmap_user_pages, shm_map_user, shm_unmap_user};
 

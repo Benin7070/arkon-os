@@ -1,4 +1,4 @@
-//! VirtIO legacy PCI block driver (`0x1AF4:0x1001`) with batched 4 KiB DMA transfers.
+//! VirtIO legacy PCI block driver (`0x1AF4:0x1001`) with batched 4 KiB DMA and IRQ hooks.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -17,6 +17,7 @@ const REG_QUEUE_SIZE: u16 = 0x0C;
 const REG_QUEUE_SELECT: u16 = 0x0E;
 const REG_QUEUE_NOTIFY: u16 = 0x10;
 const REG_DEVICE_STATUS: u16 = 0x12;
+const REG_ISR_STATUS: u16 = 0x13;
 const REG_DEVICE_CONFIG: u16 = 0x14;
 
 const STATUS_ACKNOWLEDGE: u8 = 1;
@@ -25,8 +26,8 @@ const STATUS_DRIVER_OK: u8 = 4;
 const STATUS_FAILED: u8 = 128;
 
 const VIRTIO_BLK_F_RO: u32 = 1 << 5;
-const VIRTIO_BLK_T_IN: u32 = 0;
-const VIRTIO_BLK_T_OUT: u32 = 1;
+pub const VIRTIO_BLK_T_IN: u32 = 0;
+pub const VIRTIO_BLK_T_OUT: u32 = 1;
 
 const VRING_DESC_F_NEXT: u16 = 1;
 const VRING_DESC_F_WRITE: u16 = 2;
@@ -71,7 +72,7 @@ pub struct VirtioBlk<P: PortIo, M: PhysMemory> {
 }
 
 impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
-    /// Required contiguous 4 KiB DMA pages for queue size `qsize` (4 KiB legacy `used` alignment).
+    /// Required contiguous 4 KiB DMA pages for queue size `qsize`.
     pub const fn queue_pages_for(qsize: u16) -> usize {
         let q = qsize as usize;
         let desc_and_avail = q * 16 + 6 + q * 2;
@@ -80,16 +81,11 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
         total.div_ceil(PAGE_SIZE as usize)
     }
 
-    /// Read queue 0's configured hardware ring depth from `io_base`.
     pub fn probe_queue_size(io: &P, io_base: u16) -> u16 {
         io.write_u16(io_base + REG_QUEUE_SELECT, 0);
         io.read_u16(io_base + REG_QUEUE_SIZE)
     }
 
-    /// Initialize VirtIO block device at legacy I/O BAR `io_base`.
-    ///
-    /// `queue_base` must point to `queue_pages_for(qsize)` contiguous zeroed 4 KiB DMA frames;
-    /// `req_frame` holds request/status headers; `data_frame` provides a 4 KiB DMA data buffer.
     pub fn init(
         io: P,
         phys_mem: M,
@@ -150,17 +146,32 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
         })
     }
 
-    fn execute_batch(
+    /// Read and clear the VirtIO PCI ISR status register, returning `true` if a queue IRQ fired.
+    pub fn ack_interrupt(&self) -> bool {
+        (self.io.read_u8(self.io_base + REG_ISR_STATUS) & 0x01) != 0
+    }
+
+    /// Return `true` when hardware has advanced the used ring past `last_used_idx`.
+    pub fn is_request_done(&self) -> bool {
+        let q = self.queue_size as usize;
+        let Some(q_ptr) = self
+            .phys_mem
+            .phys_to_mut_ptr(self.queue_phys, self.used_offset + 6 + q * 8)
+        else {
+            return false;
+        };
+        let used_idx_ptr = unsafe { q_ptr.add(self.used_offset + 2).cast::<u16>() };
+        unsafe { used_idx_ptr.read_volatile() != self.last_used_idx }
+    }
+
+    /// Program descriptors for up to 8 contiguous sectors (`<= 4 KiB`) and notify the device.
+    pub fn submit_batch(
         &mut self,
         req_type: u32,
         start_lba: u64,
         data: Option<&[u8]>,
-        out: Option<&mut [u8]>,
+        byte_len: usize,
     ) -> Result<(), BlockError> {
-        let byte_len = data
-            .map(|d| d.len())
-            .or_else(|| out.as_ref().map(|o| o.len()))
-            .unwrap_or(0);
         if byte_len == 0 || !byte_len.is_multiple_of(SECTOR_SIZE) || byte_len > PAGE_SIZE as usize {
             return Err(BlockError::IoError);
         }
@@ -182,14 +193,13 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             .phys_mem
             .phys_to_mut_ptr(data_phys, PAGE_SIZE as usize)
             .ok_or(BlockError::IoError)?;
-
         let q = self.queue_size as usize;
         let q_ptr = self
             .phys_mem
             .phys_to_mut_ptr(self.queue_phys, self.used_offset + 6 + q * 8)
             .ok_or(BlockError::IoError)?;
 
-        // SAFETY: `req_ptr` & `data_ptr` span 4 KiB DMA pages and `q_ptr` spans the legacy virtqueue.
+        // SAFETY: `req_ptr`, `data_ptr`, and `q_ptr` span valid hardware DMA pages.
         unsafe {
             let hdr = req_ptr.add(REQ_HDR_OFFSET).cast::<VirtioBlkReqHdr>();
             hdr.write_volatile(VirtioBlkReqHdr {
@@ -202,8 +212,7 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             } else {
                 ptr::write_bytes(data_ptr, 0, byte_len);
             }
-            let status_ptr = req_ptr.add(STATUS_BYTE_OFFSET);
-            status_ptr.write_volatile(0xFF);
+            req_ptr.add(STATUS_BYTE_OFFSET).write_volatile(0xFF);
 
             let descs = q_ptr.cast::<VirtqDesc>();
             descs.add(0).write_volatile(VirtqDesc {
@@ -242,21 +251,31 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             avail_idx_ptr.write_volatile(avail_idx.wrapping_add(1));
             fence(Ordering::SeqCst);
             self.io.write_u16(self.io_base + REG_QUEUE_NOTIFY, 0);
+        }
+        Ok(())
+    }
 
-            let used_idx_ptr = q_ptr.add(self.used_offset + 2).cast::<u16>();
-            let mut spins = 0usize;
-            while used_idx_ptr.read_volatile() == self.last_used_idx {
-                spins += 1;
-                if spins >= POLL_SPINS {
-                    ptr::write_bytes(data_ptr, 0, byte_len);
-                    return Err(BlockError::Timeout);
-                }
-                core::hint::spin_loop();
-            }
+    /// Consume a completed batch, copy `out` bytes if reading, and zero-scrub `data_frame`.
+    pub fn finish_batch(
+        &mut self,
+        out: Option<&mut [u8]>,
+        byte_len: usize,
+    ) -> Result<(), BlockError> {
+        let req_ptr = self
+            .phys_mem
+            .phys_to_mut_ptr(self.req_frame.start_address(), PAGE_SIZE as usize)
+            .ok_or(BlockError::IoError)?;
+        let data_ptr = self
+            .phys_mem
+            .phys_to_mut_ptr(self.data_frame.start_address(), PAGE_SIZE as usize)
+            .ok_or(BlockError::IoError)?;
+
+        // SAFETY: hardware completion observed via used ring; DMA pages remain valid.
+        unsafe {
             fence(Ordering::SeqCst);
             self.last_used_idx = self.last_used_idx.wrapping_add(1);
-
-            let res = if status_ptr.read_volatile() == 0 {
+            let status = req_ptr.add(STATUS_BYTE_OFFSET).read_volatile();
+            let res = if status == 0 {
                 if let Some(dst) = out {
                     ptr::copy_nonoverlapping(data_ptr, dst.as_mut_ptr(), byte_len);
                 }
@@ -267,6 +286,40 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             ptr::write_bytes(data_ptr, 0, byte_len);
             res
         }
+    }
+
+    /// Scrub `data_frame` on timeout/abort paths.
+    pub fn scrub_dma(&mut self, byte_len: usize) {
+        if let Some(data_ptr) = self
+            .phys_mem
+            .phys_to_mut_ptr(self.data_frame.start_address(), PAGE_SIZE as usize)
+        {
+            unsafe { ptr::write_bytes(data_ptr, 0, byte_len.min(PAGE_SIZE as usize)) };
+        }
+    }
+
+    fn execute_batch(
+        &mut self,
+        req_type: u32,
+        start_lba: u64,
+        data: Option<&[u8]>,
+        out: Option<&mut [u8]>,
+    ) -> Result<(), BlockError> {
+        let byte_len = data
+            .map(|d| d.len())
+            .or_else(|| out.as_ref().map(|o| o.len()))
+            .unwrap_or(0);
+        self.submit_batch(req_type, start_lba, data, byte_len)?;
+        let mut spins = 0usize;
+        while !self.is_request_done() {
+            spins += 1;
+            if spins >= POLL_SPINS {
+                self.scrub_dma(byte_len);
+                return Err(BlockError::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+        self.finish_batch(out, byte_len)
     }
 }
 

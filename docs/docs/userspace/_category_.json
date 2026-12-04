@@ -1,0 +1,8 @@
+{
+  "label": "Userspace & Services",
+  "position": 4,
+  "link": {
+    "type": "generated-index",
+    "description": "Ring 3 SDK, system call ABI, ArkonFS service, capability-isolated apps, and ash shell."
+  }
+}

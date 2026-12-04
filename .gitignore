@@ -2,6 +2,9 @@
 /third_party/
 /changelogs/
 /tests/
+/docs/node_modules/
+/docs/.docusaurus/
+/docs/build/
 *.iso
 *.img
 *.log

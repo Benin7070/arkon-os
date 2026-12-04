@@ -144,6 +144,31 @@ pub trait Platform {
         Self::cpu_relax();
     }
 
+    /// Logical CPU index (`0..MAX_CPUS`) of the calling processor core.
+    fn cpu_id() -> usize {
+        0
+    }
+
+    /// Number of currently online processor cores (`1..=MAX_CPUS`).
+    fn cpu_count() -> usize {
+        1
+    }
+
+    /// Register the post-stack-switch callback used to safely re-enqueue outgoing SMP threads.
+    fn register_post_switch_handler(_handler: task::PostSwitchHandler) {}
+
+    /// Register a hardware IRQ vector handler (`irq` index mapped to controller line/pin).
+    fn register_irq_handler(_irq: u8, _handler: fn(u8)) {}
+
+    /// Route and unmask a hardware IRQ line (`irq`) for delivery to online CPUs.
+    fn unmask_irq(_irq: u8) {}
+
+    /// Send an inter-processor interrupt to wake a remote core for rescheduling.
+    fn send_reschedule_ipi(_target_cpu: usize) {}
+
+    /// Broadcast a TLB shootdown IPI so remote cores reload stale virtual mappings.
+    fn broadcast_tlb_shootdown() {}
+
     /// Attempt to power off the machine/VM cleanly, falling back to [`Self::halt_forever`].
     fn shutdown() -> ! {
         Self::halt_forever()

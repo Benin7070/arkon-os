@@ -108,13 +108,14 @@ pub(super) fn release_shm_mapping(shm_id: ShmId) {
 /// Send an IPC message from the current thread, blocking on `WaitReason::Ipc` if full.
 pub fn ipc_send(handle: HandleId, msg: IpcMessage) -> Result<(), IpcError> {
     loop {
+        let cpu = CurrentPlatform::cpu_id();
         let outcome = IPC.with(|ipc| {
             tasking::with_scheduler(|s| {
-                let cur = s.current_thread();
+                let cur = s.current_thread_on(cpu);
                 let res = ipc.try_send(cur.domain, cur.id, handle, msg);
                 match res {
                     Ok(SendOutcome::WouldBlock) => {
-                        let _ = s.block_current(WaitReason::Ipc, None);
+                        let _ = s.block_current_on(cpu, WaitReason::Ipc, None);
                     }
                     Ok(SendOutcome::Sent {
                         wake_receiver: Some(rx),
@@ -127,7 +128,12 @@ pub fn ipc_send(handle: HandleId, msg: IpcMessage) -> Result<(), IpcError> {
             })
         });
         match outcome {
-            Ok(SendOutcome::Sent { .. }) => return Ok(()),
+            Ok(SendOutcome::Sent { wake_receiver }) => {
+                if wake_receiver.is_some() {
+                    tasking::maybe_nudge_idle_cpu();
+                }
+                return Ok(());
+            }
             Ok(SendOutcome::WouldBlock) => CurrentPlatform::yield_now(),
             Err(err) => return Err(err),
         }
@@ -137,13 +143,14 @@ pub fn ipc_send(handle: HandleId, msg: IpcMessage) -> Result<(), IpcError> {
 /// Receive an IPC message for the current thread, blocking on `WaitReason::Ipc` if empty.
 pub fn ipc_recv(handle: HandleId) -> Result<IpcMessage, IpcError> {
     loop {
+        let cpu = CurrentPlatform::cpu_id();
         let outcome = IPC.with(|ipc| {
             tasking::with_scheduler(|s| {
-                let cur = s.current_thread();
+                let cur = s.current_thread_on(cpu);
                 let res = ipc.try_recv(cur.domain, cur.id, handle, &mut release_dropped_shm);
                 match res {
                     Ok(RecvOutcome::WouldBlock) => {
-                        let _ = s.block_current(WaitReason::Ipc, None);
+                        let _ = s.block_current_on(cpu, WaitReason::Ipc, None);
                     }
                     Ok(RecvOutcome::Received {
                         wake_sender: Some(tx),
@@ -157,7 +164,12 @@ pub fn ipc_recv(handle: HandleId) -> Result<IpcMessage, IpcError> {
             })
         });
         match outcome {
-            Ok(RecvOutcome::Received { msg, .. }) => return Ok(msg),
+            Ok(RecvOutcome::Received { msg, wake_sender }) => {
+                if wake_sender.is_some() {
+                    tasking::maybe_nudge_idle_cpu();
+                }
+                return Ok(msg);
+            }
             Ok(RecvOutcome::WouldBlock) => CurrentPlatform::yield_now(),
             Err(err) => return Err(err),
         }

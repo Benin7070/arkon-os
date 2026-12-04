@@ -92,10 +92,11 @@ fn dispatch<P: Platform, F>(
     match cmd {
         "help" => {
             kprintln!(
-                "commands: help | info | clear | lspci | blktest | mem | memtest | vmemtest | heaptest | stats | threads | apps | exec <app> | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
+                "commands: help | info | cpus | clear | lspci | blktest | mem | memtest | vmemtest | heaptest | stats | threads | apps | exec <app> | spawn | isotest | usertest | ipctest | trap | fault | panic | halt | shutdown\n\
                  tip: press Ctrl-A c in terminal for the QEMU hardware monitor"
             );
         }
+        "cpus" => print_cpus::<P>(),
         "clear" => runtime::clear_framebuffer(),
         "lspci" => drivers::list_pci(),
         "blktest" => drivers::run_blktest(),
@@ -202,12 +203,36 @@ fn print_stats(snapshot: &SystemSnapshot, cmd_count: u64, idle_sleeps: u64) {
     );
     let is = runtime::ipc_stats();
     kprintln!(
-        "ipc:    active_endpoints={} active_shm={} sent={} received={}",
+        "ipc:    active_endpoints={} active_shm={} sent={} received={} blk_irqs={}",
         is.active_endpoints,
         is.active_shm,
         is.messages_sent,
-        is.messages_received
+        is.messages_received,
+        drivers::irq_count()
     );
+}
+
+fn print_cpus<P: Platform>() {
+    let online = P::cpu_count();
+    let me = P::cpu_id();
+    let mut table = [None; MAX_THREADS];
+    let _ = runtime::sched_snapshot(&mut table);
+    kprintln!(
+        "[smp] online_cpus={online} active_cpu={me} blk_irqs={}",
+        drivers::irq_count()
+    );
+    for (slot, tcb) in table.iter().enumerate() {
+        if slot < online
+            && let Some(t) = tcb
+        {
+            kprintln!(
+                "  cpu#{slot} idle_ticks={} sw={} state={}",
+                t.ticks,
+                t.switches,
+                t.state.as_str()
+            );
+        }
+    }
 }
 
 fn print_threads() {

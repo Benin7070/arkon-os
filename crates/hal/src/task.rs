@@ -1,5 +1,8 @@
 //! Architecture-neutral thread identifiers, priorities, and lifecycle states.
 
+/// Maximum logical CPUs supported by the kernel runtime and scheduler.
+pub const MAX_CPUS: usize = 8;
+
 /// Unique identifier for a scheduled thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -97,6 +100,10 @@ impl ThreadState {
 /// Preemptive timer/yield callback signature: takes `(current_saved_sp, from_timer)`
 /// and returns the stack pointer of the next thread to resume.
 pub type ScheduleTickHandler = fn(usize, bool) -> usize;
+
+/// Hook invoked after switching hardware `SP` onto the next thread's stack,
+/// safely releasing any outgoing preempted thread back onto shared runqueues.
+pub type PostSwitchHandler = fn();
 
 /// Entry-point signature for newly spawned threads (`arg` passed in first argument register).
 pub type TaskEntry = extern "C" fn(usize) -> !;

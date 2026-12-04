@@ -198,6 +198,7 @@ pub fn munmap_user_pages(domain: DomainId, start_vaddr: u64, size_bytes: usize) 
     let unmapped =
         with_memory(|mem| unmap_range(&mut mapper, mem, start_vaddr, num_pages, true)).unwrap_or(0);
     if unmapped > 0 {
+        CurrentPlatform::broadcast_tlb_shootdown();
         domains::release_frames(domain, unmapped);
     }
     Ok(())
@@ -311,6 +312,7 @@ pub fn shm_unmap_user(domain: DomainId, start_vaddr: u64) -> Result<(), i64> {
 
     let mut mapper = active_user_mapper(domain)?;
     let _ = with_memory(|mem| unmap_range(&mut mapper, mem, mapping.vaddr, mapping.pages, false));
+    CurrentPlatform::broadcast_tlb_shootdown();
     ipc_rt::release_shm_mapping(mapping.shm_id);
     Ok(())
 }
