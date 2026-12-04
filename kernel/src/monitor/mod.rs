@@ -202,8 +202,9 @@ fn print_stats(snapshot: &SystemSnapshot, cmd_count: u64, idle_sleeps: u64) {
     );
     let is = runtime::ipc_stats();
     kprintln!(
-        "ipc:    active_endpoints={} sent={} received={}",
+        "ipc:    active_endpoints={} active_shm={} sent={} received={}",
         is.active_endpoints,
+        is.active_shm,
         is.messages_sent,
         is.messages_received
     );

@@ -3,10 +3,13 @@
 /// Maximum inline payload bytes per IPC message.
 pub const IPC_MAX_DATA: usize = 64;
 
+/// Maximum 4 KiB pages backed by a single shared memory (`Shm`) capability object (64 KiB).
+pub const IPC_MAX_SHM_PAGES: usize = 16;
+
 /// Sentinel value indicating no transferred capability handle in a message.
 pub const NO_HANDLE: i32 = -1;
 
-/// Per-handle capability rights on an IPC endpoint.
+/// Per-handle capability rights on an IPC endpoint or shared memory object.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct EndpointRights(u8);
@@ -17,12 +20,16 @@ impl EndpointRights {
         Self(0)
     }
 
-    /// Permission to send messages into the endpoint.
+    /// Permission to send messages into the endpoint (or write a shared memory mapping).
     pub const SEND: Self = Self(1 << 0);
-    /// Permission to receive messages from the endpoint.
+    /// Permission to receive messages from the endpoint (or read a shared memory mapping).
     pub const RECV: Self = Self(1 << 1);
-    /// Permission to transfer/delegate handles over this endpoint.
+    /// Permission to transfer/delegate handles over IPC or `IpcGrant`.
     pub const GRANT: Self = Self(1 << 2);
+    /// Alias for [`Self::RECV`] when granting read mapping rights on a shared memory object.
+    pub const READ: Self = Self::RECV;
+    /// Alias for [`Self::SEND`] when granting write mapping rights on a shared memory object.
+    pub const WRITE: Self = Self::SEND;
 
     /// Full endpoint rights (`SEND | RECV | GRANT`).
     pub const fn all() -> Self {

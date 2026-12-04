@@ -1,14 +1,17 @@
-//! Bounded capability IPC runtime and blocking send/receive synchronization.
+//! Bounded capability IPC and shared-memory (`Shm`) runtime synchronization.
 
 use hal::Platform;
-use hal::ipc::{EndpointRights, IpcMessage};
-use hal::isolation::DomainId;
+use hal::addr::PhysAddr;
+use hal::ipc::{EndpointRights, IPC_MAX_SHM_PAGES, IpcMessage};
+use hal::isolation::{Cap, DomainId};
+use hal::mem::PhysFrame;
 use hal::task::WaitReason;
+use ipc::shm::{ShmDrop, ShmId, shm_page_count};
 use ipc::{HandleId, IpcError, IpcStats, IpcTable, RecvOutcome, SendOutcome};
 
 use crate::CurrentPlatform;
 
-use super::{IrqLock, tasking};
+use super::{IrqLock, domains, tasking, with_memory};
 
 static IPC: IrqLock<IpcTable> = IrqLock::new(IpcTable::new());
 
@@ -31,7 +34,7 @@ pub fn ipc_grant_handle(
 
 pub fn ipc_close_handle(domain: DomainId, handle: HandleId) -> Result<(), IpcError> {
     IPC.with(|ipc| {
-        let wake = ipc.close_handle(domain, handle)?;
+        let wake = ipc.close_handle(domain, handle, &mut release_dropped_shm)?;
         tasking::with_scheduler(|s| {
             for tid in wake.into_iter().flatten() {
                 s.wake_thread(tid);
@@ -39,6 +42,67 @@ pub fn ipc_close_handle(domain: DomainId, handle: HandleId) -> Result<(), IpcErr
         });
         Ok(())
     })
+}
+
+/// Create a shared-memory capability object charged to `owner`'s frame quota.
+pub fn shm_create_handle(
+    owner: DomainId,
+    size_bytes: usize,
+    rights: EndpointRights,
+) -> Result<HandleId, IpcError> {
+    if domains::require_cap(Cap::MemAlloc).is_err() {
+        return Err(IpcError::PermissionDenied);
+    }
+    let pages = shm_page_count(size_bytes).ok_or(IpcError::MessageTooLarge)?;
+    let owner_gen = domains::domain_generation(owner).ok_or(IpcError::InvalidDomain)?;
+    domains::charge_frames(owner, pages).map_err(|_| IpcError::HandleTableFull)?;
+
+    let mut frames = [PhysFrame::containing_address(PhysAddr::new(0)); IPC_MAX_SHM_PAGES];
+    let alloc_ok = with_memory(|mem| {
+        for (i, slot) in frames[..pages].iter_mut().enumerate() {
+            let Ok(f) = mem.frames.alloc_frame() else {
+                for prev in &frames[..i] {
+                    let _ = mem.frames.dealloc_frame(*prev);
+                }
+                return false;
+            };
+            *slot = f;
+        }
+        true
+    })
+    .unwrap_or(false);
+
+    if !alloc_ok {
+        domains::release_frames_for_gen(owner, owner_gen, pages);
+        return Err(IpcError::EndpointTableFull);
+    }
+
+    match IPC.with(|ipc| ipc.create_shm(owner, owner_gen, &frames[..pages], rights)) {
+        Ok(h) => Ok(h),
+        Err(err) => {
+            with_memory(|mem| {
+                for f in &frames[..pages] {
+                    let _ = mem.frames.dealloc_frame(*f);
+                }
+            });
+            domains::release_frames_for_gen(owner, owner_gen, pages);
+            Err(err)
+        }
+    }
+}
+
+pub(super) fn acquire_shm_mapping(
+    domain: DomainId,
+    handle: HandleId,
+    required_rights: EndpointRights,
+) -> Result<(ShmId, usize, [PhysFrame; IPC_MAX_SHM_PAGES]), IpcError> {
+    IPC.with(|ipc| ipc.acquire_shm_mapping(domain, handle, required_rights))
+}
+
+pub(super) fn release_shm_mapping(shm_id: ShmId) {
+    if let Some(drop_frames) = IPC.with(|ipc| ipc.release_shm_mapping(shm_id)) {
+        release_dropped_shm(drop_frames);
+    }
 }
 
 /// Send an IPC message from the current thread, blocking on `WaitReason::Ipc` if full.
@@ -76,7 +140,7 @@ pub fn ipc_recv(handle: HandleId) -> Result<IpcMessage, IpcError> {
         let outcome = IPC.with(|ipc| {
             tasking::with_scheduler(|s| {
                 let cur = s.current_thread();
-                let res = ipc.try_recv(cur.domain, cur.id, handle);
+                let res = ipc.try_recv(cur.domain, cur.id, handle, &mut release_dropped_shm);
                 match res {
                     Ok(RecvOutcome::WouldBlock) => {
                         let _ = s.block_current(WaitReason::Ipc, None);
@@ -102,11 +166,21 @@ pub fn ipc_recv(handle: HandleId) -> Result<IpcMessage, IpcError> {
 
 pub(super) fn revoke_domain_ipc(domain: DomainId) {
     IPC.with(|ipc| {
-        let wake = ipc.revoke_domain(domain);
+        let wake = ipc.revoke_domain(domain, &mut release_dropped_shm);
         tasking::with_scheduler(|s| {
             for tid in wake.into_iter().flatten() {
                 s.wake_thread(tid);
             }
         });
     });
+}
+
+fn release_dropped_shm(drop_info: ShmDrop) {
+    let count = drop_info.page_count as usize;
+    with_memory(|mem| {
+        for f in &drop_info.frames[..count] {
+            let _ = mem.frames.dealloc_frame(*f);
+        }
+    });
+    domains::release_frames_for_gen(drop_info.owner, drop_info.owner_gen, count);
 }

@@ -111,7 +111,7 @@ fn cmd_cat(fs: Option<&FsClient>, path: &str) {
         println!("[ash] cannot open '{path}'");
         return;
     };
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 512];
     loop {
         match fs.read(fd, &mut buf) {
             Ok(0) | Err(_) => break,

@@ -1,4 +1,4 @@
-//! VirtIO legacy PCI block driver (`0x1AF4:0x1001`) implementing [`hal::block::BlockDevice`].
+//! VirtIO legacy PCI block driver (`0x1AF4:0x1001`) with batched 4 KiB DMA transfers.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -32,9 +32,11 @@ const VRING_DESC_F_NEXT: u16 = 1;
 const VRING_DESC_F_WRITE: u16 = 2;
 
 const REQ_HDR_OFFSET: usize = 0;
-const DATA_BUF_OFFSET: usize = 512;
-const STATUS_BYTE_OFFSET: usize = 1024;
+const STATUS_BYTE_OFFSET: usize = 64;
 const POLL_SPINS: usize = 5_000_000;
+
+/// Maximum sectors transferred in one VirtIO DMA descriptor chain (`8 * 512 B = 4 KiB`).
+pub const MAX_DMA_SECTORS: usize = PAGE_SIZE as usize / SECTOR_SIZE;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -62,6 +64,7 @@ pub struct VirtioBlk<P: PortIo, M: PhysMemory> {
     used_offset: usize,
     queue_size: u16,
     req_frame: PhysFrame,
+    data_frame: PhysFrame,
     sectors: u64,
     read_only: bool,
     last_used_idx: u16,
@@ -85,14 +88,15 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
 
     /// Initialize VirtIO block device at legacy I/O BAR `io_base`.
     ///
-    /// `queue_base` must point to `queue_pages_for(qsize)` contiguous zeroed 4 KiB DMA frames,
-    /// and `req_frame` must be a single zeroed 4 KiB DMA frame.
+    /// `queue_base` must point to `queue_pages_for(qsize)` contiguous zeroed 4 KiB DMA frames;
+    /// `req_frame` holds request/status headers; `data_frame` provides a 4 KiB DMA data buffer.
     pub fn init(
         io: P,
         phys_mem: M,
         io_base: u16,
         queue_base: PhysFrame,
         req_frame: PhysFrame,
+        data_frame: PhysFrame,
     ) -> Result<Self, BlockError> {
         io.write_u8(io_base + REG_DEVICE_STATUS, 0);
         io.write_u8(io_base + REG_DEVICE_STATUS, STATUS_ACKNOWLEDGE);
@@ -139,20 +143,32 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             used_offset,
             queue_size,
             req_frame,
+            data_frame,
             sectors,
             read_only,
             last_used_idx: 0,
         })
     }
 
-    fn execute_request(
+    fn execute_batch(
         &mut self,
         req_type: u32,
-        lba: u64,
-        data: Option<&[u8; SECTOR_SIZE]>,
-        out: Option<&mut [u8; SECTOR_SIZE]>,
+        start_lba: u64,
+        data: Option<&[u8]>,
+        out: Option<&mut [u8]>,
     ) -> Result<(), BlockError> {
-        if lba >= self.sectors {
+        let byte_len = data
+            .map(|d| d.len())
+            .or_else(|| out.as_ref().map(|o| o.len()))
+            .unwrap_or(0);
+        if byte_len == 0 || !byte_len.is_multiple_of(SECTOR_SIZE) || byte_len > PAGE_SIZE as usize {
+            return Err(BlockError::IoError);
+        }
+        let sector_cnt = (byte_len / SECTOR_SIZE) as u64;
+        if start_lba
+            .checked_add(sector_cnt)
+            .is_none_or(|e| e > self.sectors)
+        {
             return Err(BlockError::OutOfRange);
         }
 
@@ -161,30 +177,31 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             .phys_mem
             .phys_to_mut_ptr(req_phys, PAGE_SIZE as usize)
             .ok_or(BlockError::IoError)?;
-
-        let q = self.queue_size as usize;
-        let total_q_bytes = self.used_offset + 6 + q * 8;
-        let q_ptr = self
+        let data_phys = self.data_frame.start_address();
+        let data_ptr = self
             .phys_mem
-            .phys_to_mut_ptr(self.queue_phys, total_q_bytes)
+            .phys_to_mut_ptr(data_phys, PAGE_SIZE as usize)
             .ok_or(BlockError::IoError)?;
 
-        // SAFETY: `req_ptr` spans 4 KiB DMA page and `q_ptr` spans full legacy virtqueue.
+        let q = self.queue_size as usize;
+        let q_ptr = self
+            .phys_mem
+            .phys_to_mut_ptr(self.queue_phys, self.used_offset + 6 + q * 8)
+            .ok_or(BlockError::IoError)?;
+
+        // SAFETY: `req_ptr` & `data_ptr` span 4 KiB DMA pages and `q_ptr` spans the legacy virtqueue.
         unsafe {
             let hdr = req_ptr.add(REQ_HDR_OFFSET).cast::<VirtioBlkReqHdr>();
             hdr.write_volatile(VirtioBlkReqHdr {
                 req_type,
                 reserved: 0,
-                sector: lba,
+                sector: start_lba,
             });
-
-            let data_ptr = req_ptr.add(DATA_BUF_OFFSET);
             if let Some(src) = data {
-                ptr::copy_nonoverlapping(src.as_ptr(), data_ptr, SECTOR_SIZE);
+                ptr::copy_nonoverlapping(src.as_ptr(), data_ptr, byte_len);
             } else {
-                ptr::write_bytes(data_ptr, 0, SECTOR_SIZE);
+                ptr::write_bytes(data_ptr, 0, byte_len);
             }
-
             let status_ptr = req_ptr.add(STATUS_BYTE_OFFSET);
             status_ptr.write_volatile(0xFF);
 
@@ -201,8 +218,8 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
                 VRING_DESC_F_NEXT
             };
             descs.add(1).write_volatile(VirtqDesc {
-                addr: req_phys.as_u64() + DATA_BUF_OFFSET as u64,
-                len: SECTOR_SIZE as u32,
+                addr: data_phys.as_u64(),
+                len: byte_len as u32,
                 flags: data_flags,
                 next: 2,
             });
@@ -224,7 +241,6 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             fence(Ordering::SeqCst);
             avail_idx_ptr.write_volatile(avail_idx.wrapping_add(1));
             fence(Ordering::SeqCst);
-
             self.io.write_u16(self.io_base + REG_QUEUE_NOTIFY, 0);
 
             let used_idx_ptr = q_ptr.add(self.used_offset + 2).cast::<u16>();
@@ -232,7 +248,7 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             while used_idx_ptr.read_volatile() == self.last_used_idx {
                 spins += 1;
                 if spins >= POLL_SPINS {
-                    ptr::write_bytes(data_ptr, 0, SECTOR_SIZE);
+                    ptr::write_bytes(data_ptr, 0, byte_len);
                     return Err(BlockError::Timeout);
                 }
                 core::hint::spin_loop();
@@ -240,17 +256,15 @@ impl<P: PortIo, M: PhysMemory> VirtioBlk<P, M> {
             fence(Ordering::SeqCst);
             self.last_used_idx = self.last_used_idx.wrapping_add(1);
 
-            let status = status_ptr.read_volatile();
-            let res = if status == 0 {
+            let res = if status_ptr.read_volatile() == 0 {
                 if let Some(dst) = out {
-                    ptr::copy_nonoverlapping(data_ptr, dst.as_mut_ptr(), SECTOR_SIZE);
+                    ptr::copy_nonoverlapping(data_ptr, dst.as_mut_ptr(), byte_len);
                 }
                 Ok(())
             } else {
                 Err(BlockError::IoError)
             };
-            // Always zero-scrub bounce buffer after use.
-            ptr::write_bytes(data_ptr, 0, SECTOR_SIZE);
+            ptr::write_bytes(data_ptr, 0, byte_len);
             res
         }
     }
@@ -266,134 +280,46 @@ impl<P: PortIo, M: PhysMemory> BlockDevice for VirtioBlk<P, M> {
     }
 
     fn read_sector(&mut self, lba: u64, buf: &mut [u8; SECTOR_SIZE]) -> Result<(), BlockError> {
-        self.execute_request(VIRTIO_BLK_T_IN, lba, None, Some(buf))
+        self.execute_batch(VIRTIO_BLK_T_IN, lba, None, Some(buf))
     }
 
     fn write_sector(&mut self, lba: u64, buf: &[u8; SECTOR_SIZE]) -> Result<(), BlockError> {
         if self.read_only {
             return Err(BlockError::ReadOnly);
         }
-        self.execute_request(VIRTIO_BLK_T_OUT, lba, Some(buf), None)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::UnsafeCell;
-    use std::rc::Rc;
-
-    struct MockRam(UnsafeCell<Vec<u8>>);
-
-    #[derive(Clone)]
-    struct MockMem(Rc<MockRam>);
-
-    unsafe impl PhysMemory for MockMem {
-        fn phys_to_mut_ptr(&self, phys: PhysAddr, len: usize) -> Option<*mut u8> {
-            let start = phys.as_u64() as usize;
-            let end = start.checked_add(len)?;
-            let buf = unsafe { &mut *self.0.0.get() };
-            if end > buf.len() {
-                return None;
-            }
-            Some(unsafe { buf.as_mut_ptr().add(start) })
-        }
+        self.execute_batch(VIRTIO_BLK_T_OUT, lba, Some(buf), None)
     }
 
-    struct FakeVirtioPort {
-        mem: MockMem,
-        disk: UnsafeCell<Vec<u8>>,
-        queue_pfn: UnsafeCell<u32>,
+    fn read_sectors(&mut self, start_lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        if !buf.len().is_multiple_of(SECTOR_SIZE) {
+            return Err(BlockError::IoError);
+        }
+        let max_bytes = MAX_DMA_SECTORS * SECTOR_SIZE;
+        let mut off = 0usize;
+        while off < buf.len() {
+            let chunk = (buf.len() - off).min(max_bytes);
+            let lba = start_lba + (off / SECTOR_SIZE) as u64;
+            self.execute_batch(VIRTIO_BLK_T_IN, lba, None, Some(&mut buf[off..off + chunk]))?;
+            off += chunk;
+        }
+        Ok(())
     }
 
-    impl PortIo for FakeVirtioPort {
-        fn read_u8(&self, _port: u16) -> u8 {
-            0
+    fn write_sectors(&mut self, start_lba: u64, buf: &[u8]) -> Result<(), BlockError> {
+        if self.read_only {
+            return Err(BlockError::ReadOnly);
         }
-        fn read_u16(&self, port: u16) -> u16 {
-            if port == 0xC000 + REG_QUEUE_SIZE {
-                16
-            } else {
-                0
-            }
+        if !buf.len().is_multiple_of(SECTOR_SIZE) {
+            return Err(BlockError::IoError);
         }
-        fn read_u32(&self, port: u16) -> u32 {
-            match port {
-                p if p == 0xC000 + REG_DEVICE_CONFIG => 8,
-                _ => 0,
-            }
+        let max_bytes = MAX_DMA_SECTORS * SECTOR_SIZE;
+        let mut off = 0usize;
+        while off < buf.len() {
+            let chunk = (buf.len() - off).min(max_bytes);
+            let lba = start_lba + (off / SECTOR_SIZE) as u64;
+            self.execute_batch(VIRTIO_BLK_T_OUT, lba, Some(&buf[off..off + chunk]), None)?;
+            off += chunk;
         }
-        fn write_u8(&self, _port: u16, _val: u8) {}
-        fn write_u16(&self, port: u16, _val: u16) {
-            if port == 0xC000 + REG_QUEUE_NOTIFY {
-                let q_phys = (*unsafe { &*self.queue_pfn.get() } as u64) << 12;
-                let q = self
-                    .mem
-                    .phys_to_mut_ptr(PhysAddr::new(q_phys), 8192)
-                    .unwrap();
-                unsafe {
-                    let descs = q.cast::<VirtqDesc>();
-                    let hdr = self
-                        .mem
-                        .phys_to_mut_ptr(PhysAddr::new((*descs).addr), 16)
-                        .unwrap()
-                        .cast::<VirtioBlkReqHdr>()
-                        .read();
-                    let data_desc = *descs.add(1);
-                    let data_ptr = self
-                        .mem
-                        .phys_to_mut_ptr(PhysAddr::new(data_desc.addr), 512)
-                        .unwrap();
-                    let status_ptr = self
-                        .mem
-                        .phys_to_mut_ptr(PhysAddr::new((*descs.add(2)).addr), 1)
-                        .unwrap();
-                    let off = hdr.sector as usize * 512;
-                    let disk = &mut *self.disk.get();
-                    if hdr.req_type == VIRTIO_BLK_T_OUT {
-                        ptr::copy_nonoverlapping(data_ptr, disk[off..].as_mut_ptr(), 512);
-                    } else {
-                        ptr::copy_nonoverlapping(disk[off..].as_ptr(), data_ptr, 512);
-                    }
-                    *status_ptr = 0;
-                    let used_idx = q.add(4096 + 2).cast::<u16>();
-                    *used_idx = (*used_idx).wrapping_add(1);
-                }
-            }
-        }
-        fn write_u32(&self, port: u16, val: u32) {
-            if port == 0xC000 + REG_QUEUE_ADDR {
-                unsafe { *self.queue_pfn.get() = val };
-            }
-        }
-    }
-
-    #[test]
-    fn reads_writes_and_scrubs_bounce_buffer() {
-        let mem = MockMem(Rc::new(MockRam(UnsafeCell::new(vec![0u8; 8 * 4096]))));
-        let io = FakeVirtioPort {
-            mem: mem.clone(),
-            disk: UnsafeCell::new(vec![0u8; 8 * 512]),
-            queue_pfn: UnsafeCell::new(0),
-        };
-        let q_frame = PhysFrame::from_start_address(PhysAddr::new(0x1000)).unwrap();
-        let req_frame = PhysFrame::from_start_address(PhysAddr::new(0x4000)).unwrap();
-        let mut blk = VirtioBlk::init(io, mem.clone(), 0xC000, q_frame, req_frame).unwrap();
-        assert_eq!(blk.sector_count(), 8);
-
-        let mut tx = [0u8; 512];
-        tx[..9].copy_from_slice(b"ARKON-DEV");
-        blk.write_sector(1, &tx).unwrap();
-
-        let mut rx = [0u8; 512];
-        blk.read_sector(1, &mut rx).unwrap();
-        assert_eq!(&rx[..9], b"ARKON-DEV");
-
-        // Bounce buffer inside `req_frame` must be scrubbed after I/O.
-        let bounce = mem
-            .phys_to_mut_ptr(PhysAddr::new(0x4000 + 512), 512)
-            .unwrap();
-        let leftover = unsafe { core::slice::from_raw_parts(bounce, 512) };
-        assert!(leftover.iter().all(|&b| b == 0));
+        Ok(())
     }
 }

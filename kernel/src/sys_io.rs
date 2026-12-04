@@ -1,11 +1,17 @@
-//! System-call handlers for Ring 3 block I/O (`Cap::BlockIo`), console input, and user `mmap`.
+//! System-call handlers for Ring 3 batched block I/O, console input, `mmap`, and `Shm`.
 
 use hal::block::SECTOR_SIZE;
+use hal::ipc::EndpointRights;
 use hal::isolation::Cap;
-use hal::syscall::{ERR_BAD_ADDRESS, ERR_INVALID_ARG, ERR_IO_FAILED, ERR_PERMISSION_DENIED};
+use hal::syscall::{
+    ERR_BAD_ADDRESS, ERR_INVALID_ARG, ERR_IO_FAILED, ERR_IPC_FAILED, ERR_PERMISSION_DENIED,
+};
+use ipc::{HandleId, IpcError};
 
 use crate::syscall::validate_user_range;
 use crate::{drivers, runtime};
+
+const MAX_SYSCALL_SECTORS: usize = 8;
 
 pub fn sys_block_info() -> i64 {
     if runtime::require_cap(Cap::BlockIo).is_err() {
@@ -14,44 +20,37 @@ pub fn sys_block_info() -> i64 {
     drivers::with_block_device(|d| d.sector_count() as i64).unwrap_or(ERR_IO_FAILED)
 }
 
-pub fn sys_block_read(lba: u64, buf_ptr: u64) -> i64 {
-    if runtime::require_cap(Cap::BlockIo).is_err() {
-        return ERR_PERMISSION_DENIED;
-    }
-    if !validate_user_range(buf_ptr, SECTOR_SIZE, true) {
-        return ERR_BAD_ADDRESS;
-    }
-    let mut ksec = [0u8; SECTOR_SIZE];
-    let res = drivers::with_block_device(|d| d.read_sector(lba, &mut ksec));
-    match res {
-        Some(Ok(())) => {
-            // SAFETY: `buf_ptr` is verified user space mapped `USER | WRITE` for 512 bytes.
-            unsafe {
-                core::ptr::copy_nonoverlapping(ksec.as_ptr(), buf_ptr as *mut u8, SECTOR_SIZE);
-            }
-            ksec.fill(0);
-            0
-        }
-        _ => {
-            ksec.fill(0);
-            ERR_IO_FAILED
-        }
-    }
+pub fn sys_block_read(lba: u64, buf_ptr: u64, sector_count: u64) -> i64 {
+    block_io(lba, buf_ptr, sector_count, true)
 }
 
-pub fn sys_block_write(lba: u64, buf_ptr: u64) -> i64 {
+pub fn sys_block_write(lba: u64, buf_ptr: u64, sector_count: u64) -> i64 {
+    block_io(lba, buf_ptr, sector_count, false)
+}
+
+fn block_io(lba: u64, buf_ptr: u64, sector_count: u64, is_read: bool) -> i64 {
     if runtime::require_cap(Cap::BlockIo).is_err() {
         return ERR_PERMISSION_DENIED;
     }
-    if !validate_user_range(buf_ptr, SECTOR_SIZE, false) {
+    let count = sector_count as usize;
+    if count == 0 || count > MAX_SYSCALL_SECTORS {
+        return ERR_INVALID_ARG;
+    }
+    let byte_len = count * SECTOR_SIZE;
+    if !validate_user_range(buf_ptr, byte_len, is_read) {
         return ERR_BAD_ADDRESS;
     }
-    let mut ksec = [0u8; SECTOR_SIZE];
-    // SAFETY: `buf_ptr` is verified canonical user space mapped `USER` for 512 bytes.
-    let src = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, SECTOR_SIZE) };
-    ksec.copy_from_slice(src);
-    let res = drivers::with_block_device(|d| d.write_sector(lba, &ksec));
-    ksec.fill(0);
+
+    let res = if is_read {
+        // SAFETY: `buf_ptr` is verified canonical user space mapped `USER | WRITE` for `byte_len`.
+        let dst = unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, byte_len) };
+        drivers::with_block_device(|d| d.read_sectors(lba, dst))
+    } else {
+        // SAFETY: `buf_ptr` is verified canonical user space mapped `USER` for `byte_len`.
+        let src = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, byte_len) };
+        drivers::with_block_device(|d| d.write_sectors(lba, src))
+    };
+
     match res {
         Some(Ok(())) => 0,
         _ => ERR_IO_FAILED,
@@ -114,6 +113,45 @@ pub fn sys_munmap(addr: u64, size: u64) -> i64 {
         return ERR_INVALID_ARG;
     };
     match runtime::munmap_user_pages(runtime::current_domain(), addr, size_u) {
+        Ok(()) => 0,
+        Err(code) => code,
+    }
+}
+
+pub fn sys_shm_create(size: u64, rights_raw: u64) -> i64 {
+    if runtime::require_cap(Cap::Ipc).is_err() {
+        return ERR_PERMISSION_DENIED;
+    }
+    let Ok(size_u) = usize::try_from(size) else {
+        return ERR_INVALID_ARG;
+    };
+    let rights = EndpointRights::from_bits_truncate(rights_raw as u8);
+    match runtime::shm_create_handle(runtime::current_domain(), size_u, rights) {
+        Ok(h) => h.0 as i64,
+        Err(IpcError::PermissionDenied) => ERR_PERMISSION_DENIED,
+        Err(IpcError::MessageTooLarge) => ERR_INVALID_ARG,
+        Err(_) => ERR_IPC_FAILED,
+    }
+}
+
+pub fn sys_shm_map(raw_handle: u64, addr_hint: u64, prot: u64) -> i64 {
+    if runtime::require_cap(Cap::Ipc).is_err() {
+        return ERR_PERMISSION_DENIED;
+    }
+    let Ok(h_idx) = u16::try_from(raw_handle) else {
+        return ERR_IPC_FAILED;
+    };
+    match runtime::shm_map_user(runtime::current_domain(), HandleId(h_idx), addr_hint, prot) {
+        Ok(addr) => addr as i64,
+        Err(code) => code,
+    }
+}
+
+pub fn sys_shm_unmap(addr: u64) -> i64 {
+    if runtime::require_cap(Cap::Ipc).is_err() {
+        return ERR_PERMISSION_DENIED;
+    }
+    match runtime::shm_unmap_user(runtime::current_domain(), addr) {
         Ok(()) => 0,
         Err(code) => code,
     }

@@ -299,12 +299,20 @@ pub(super) fn domain_root(domain: DomainId) -> Option<PhysFrame> {
     DOMAINS.with(|d| d.get(domain).and_then(|info| info.page_table_root))
 }
 
+pub(super) fn domain_generation(domain: DomainId) -> Option<u32> {
+    DOMAINS.with(|d| d.get(domain).map(|info| info.generation))
+}
+
 pub(super) fn charge_frames(domain: DomainId, count: usize) -> Result<(), IsolationError> {
     DOMAINS.with(|d| d.charge_frames(domain, count))
 }
 
 pub(super) fn release_frames(domain: DomainId, count: usize) {
     DOMAINS.with(|d| d.release_frames(domain, count));
+}
+
+pub(super) fn release_frames_for_gen(domain: DomainId, expected_gen: u32, count: usize) {
+    DOMAINS.with(|d| d.release_frames_for_gen(domain, expected_gen, count));
 }
 
 pub(super) fn destroy_domain_unmanaged(domain: DomainId) {

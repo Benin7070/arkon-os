@@ -51,11 +51,14 @@ pub fn handle_syscall(num: u64, arg0: u64, arg1: u64, arg2: u64) -> i64 {
         SyscallNumber::GetDom => runtime::current_domain().0 as i64,
         SyscallNumber::WaitDomain => sys_wait_domain(arg0),
         SyscallNumber::BlockInfo => sys_io::sys_block_info(),
-        SyscallNumber::BlockRead => sys_io::sys_block_read(arg0, arg1),
-        SyscallNumber::BlockWrite => sys_io::sys_block_write(arg0, arg1),
+        SyscallNumber::BlockRead => sys_io::sys_block_read(arg0, arg1, arg2),
+        SyscallNumber::BlockWrite => sys_io::sys_block_write(arg0, arg1, arg2),
         SyscallNumber::ReadConsole => sys_io::sys_read_console(arg0, arg1, arg2),
         SyscallNumber::Mmap => sys_io::sys_mmap(arg0, arg1, arg2),
         SyscallNumber::Munmap => sys_io::sys_munmap(arg0, arg1),
+        SyscallNumber::ShmCreate => sys_io::sys_shm_create(arg0, arg1),
+        SyscallNumber::ShmMap => sys_io::sys_shm_map(arg0, arg1, arg2),
+        SyscallNumber::ShmUnmap => sys_io::sys_shm_unmap(arg0),
     }
 }
 

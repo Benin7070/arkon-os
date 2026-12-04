@@ -32,9 +32,9 @@ pub enum SyscallNumber {
     WaitDomain = 13,
     /// Query attached primary block device sector count (`returns u64` or err, `Cap::BlockIo`).
     BlockInfo = 14,
-    /// Read one 512-byte sector (`rdi=lba, rsi=buf_ptr` `USER|WRITE`, `Cap::BlockIo`).
+    /// Read `rdx` contiguous 512-byte sectors starting at `rdi=lba` into `rsi=buf_ptr` (`Cap::BlockIo`).
     BlockRead = 15,
-    /// Write one 512-byte sector (`rdi=lba, rsi=buf_ptr` `USER`, `Cap::BlockIo`).
+    /// Write `rdx` contiguous 512-byte sectors from `rsi=buf_ptr` to `rdi=lba` (`Cap::BlockIo`).
     BlockWrite = 16,
     /// Read up to `rsi` bytes from the serial console (`rdi=buf_ptr, rdx=blocking`).
     ReadConsole = 17,
@@ -42,6 +42,12 @@ pub enum SyscallNumber {
     Mmap = 18,
     /// Unmap and zero-scrub `rsi` bytes starting at `rdi` from caller's user space.
     Munmap = 19,
+    /// Create a zeroed shared-memory capability object (`rdi=size_bytes, rsi=EndpointRights::bits`).
+    ShmCreate = 20,
+    /// Map a shared-memory capability handle (`rdi=handle, rsi=addr_hint, rdx=PROT_*`).
+    ShmMap = 21,
+    /// Unmap a shared-memory region starting at `rdi=addr`.
+    ShmUnmap = 22,
 }
 
 impl SyscallNumber {
@@ -67,6 +73,9 @@ impl SyscallNumber {
             17 => Some(Self::ReadConsole),
             18 => Some(Self::Mmap),
             19 => Some(Self::Munmap),
+            20 => Some(Self::ShmCreate),
+            21 => Some(Self::ShmMap),
+            22 => Some(Self::ShmUnmap),
             _ => None,
         }
     }

@@ -22,13 +22,14 @@ pub use domains::{
 };
 pub use ipc_rt::{
     ipc_close_handle, ipc_create_endpoint, ipc_grant_handle, ipc_recv, ipc_send, ipc_stats,
+    shm_create_handle,
 };
 pub use tasking::{
     TIMER_HZ, current_domain, current_thread_id, exit_current_thread, init_idle_thread,
     on_schedule_trap, reap_exited_threads, sched_snapshot, sched_stats, sleep_ms, sleep_ticks,
     spawn_elf_app, spawn_thread, spawn_user_thread, terminate_faulting_user_thread, wait_domain,
 };
-pub use vmm_user::{mmap_user_pages, munmap_user_pages};
+pub use vmm_user::{mmap_user_pages, munmap_user_pages, shm_map_user, shm_unmap_user};
 
 pub struct IrqLock<T> {
     locked: AtomicBool,

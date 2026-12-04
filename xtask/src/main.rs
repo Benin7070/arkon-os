@@ -233,6 +233,34 @@ fn cmd_check(root: &Path) -> Result<(), String> {
         "host clippy",
     )?;
 
+    let tests_manifest = root.join("tests/Cargo.toml");
+    if tests_manifest.exists() {
+        run_step(
+            Command::new(&cargo)
+                .current_dir(root)
+                .args(["fmt", "--manifest-path", "tests/Cargo.toml", "--check"]),
+            "external tests fmt",
+        )?;
+        run_step(
+            Command::new(&cargo)
+                .current_dir(root)
+                .args(["test", "--manifest-path", "tests/Cargo.toml"]),
+            "external tests",
+        )?;
+        run_step(
+            Command::new(&cargo).current_dir(root).args([
+                "clippy",
+                "--manifest-path",
+                "tests/Cargo.toml",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ]),
+            "external tests clippy",
+        )?;
+    }
+
     let core_flags = package_args(CORE_CRATES);
     for arch in [Arch::X86_64, Arch::Aarch64] {
         run_step(

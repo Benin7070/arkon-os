@@ -1,32 +1,30 @@
-//! Persistent block-backed filesystem (`ArkonFS`) and capability-gated VFS.
+//! Persistent sector-backed `ArkonFS` and capability-isolated `Vfs`.
 
 #![cfg_attr(not(test), no_std)]
 
-pub mod arkfs;
+mod arkfs;
 mod bitmap;
-pub mod vfs;
-
-#[cfg(test)]
-mod tests;
+mod extent;
+mod vfs;
 
 pub use arkfs::{ArkonFs, DirEntry, FsStats, MAX_FILENAME, MAX_FILES};
-pub use vfs::{MAX_FDS_PER_DOMAIN, MountKind, ReadOnlyTree, Vfs};
+pub use vfs::{MAX_FDS_PER_DOMAIN, Vfs, normalize_path};
 
-/// Unified errors returned by filesystem and VFS operations.
+/// Errors returned by [`ArkonFs`] and [`Vfs`] operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsError {
     NotFormatted,
     CorruptSuperblock,
-    IoError,
-    NoSpace,
-    TooManyFiles,
     NotFound,
     AlreadyExists,
     InvalidPath,
-    InvalidFd,
+    TooManyFiles,
     TooManyOpenFiles,
+    NoSpace,
+    InvalidFd,
     PermissionDenied,
     ReadOnlyFs,
     NotMounted,
     IsBusy,
+    IoError,
 }

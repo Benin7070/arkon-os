@@ -1,6 +1,7 @@
 /target/
 /third_party/
 /changelogs/
+/tests/
 *.iso
 *.img
 *.log

@@ -7,7 +7,10 @@ use core::fmt::{self, Arguments, Write};
 pub mod fs_client;
 
 pub use fs_client::FsClient;
-pub use hal::fs_ipc::{FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE, FsDirEntryInfo};
+pub use hal::fs_ipc::{
+    FS_OPEN_CREATE, FS_OPEN_READ, FS_OPEN_TRUNC, FS_OPEN_WRITE, FS_SEEK_CUR, FS_SEEK_END,
+    FS_SEEK_SET, FsDirEntryInfo, FsStatInfo,
+};
 pub use hal::ipc::{EndpointRights, IPC_MAX_DATA, IpcMessage, NO_HANDLE};
 pub use hal::isolation::{Cap, CapSet};
 pub use hal::syscall::{PROT_EXEC, PROT_READ, PROT_WRITE, SpawnArgs, SyscallNumber};
@@ -152,12 +155,55 @@ pub fn block_info() -> i64 {
 
 /// Read one 512-byte sector at `lba` into `buf` (`Cap::BlockIo`).
 pub fn block_read(lba: u64, buf: &mut [u8; 512]) -> i64 {
-    syscall3(SyscallNumber::BlockRead, lba, buf.as_mut_ptr() as u64, 0)
+    syscall3(SyscallNumber::BlockRead, lba, buf.as_mut_ptr() as u64, 1)
 }
 
 /// Write one 512-byte sector at `lba` from `buf` (`Cap::BlockIo`).
 pub fn block_write(lba: u64, buf: &[u8; 512]) -> i64 {
-    syscall3(SyscallNumber::BlockWrite, lba, buf.as_ptr() as u64, 0)
+    syscall3(SyscallNumber::BlockWrite, lba, buf.as_ptr() as u64, 1)
+}
+
+/// Read `buf.len() / 512` contiguous sectors starting at `lba` (up to 8 sectors = 4 KiB).
+pub fn block_read_sectors(lba: u64, buf: &mut [u8]) -> i64 {
+    if buf.is_empty() || !buf.len().is_multiple_of(512) {
+        return hal::syscall::ERR_INVALID_ARG;
+    }
+    let sectors = (buf.len() / 512) as u64;
+    syscall3(
+        SyscallNumber::BlockRead,
+        lba,
+        buf.as_mut_ptr() as u64,
+        sectors,
+    )
+}
+
+/// Write `buf.len() / 512` contiguous sectors starting at `lba` (up to 8 sectors = 4 KiB).
+pub fn block_write_sectors(lba: u64, buf: &[u8]) -> i64 {
+    if buf.is_empty() || !buf.len().is_multiple_of(512) {
+        return hal::syscall::ERR_INVALID_ARG;
+    }
+    let sectors = (buf.len() / 512) as u64;
+    syscall3(SyscallNumber::BlockWrite, lba, buf.as_ptr() as u64, sectors)
+}
+
+/// Create a zeroed shared-memory capability object (`size` rounded up to 4 KiB pages, max 64 KiB).
+pub fn shm_create(size: usize, rights: EndpointRights) -> i64 {
+    syscall3(
+        SyscallNumber::ShmCreate,
+        size as u64,
+        rights.bits() as u64,
+        0,
+    )
+}
+
+/// Map a shared-memory capability handle into caller virtual memory (`W^X` non-executable).
+pub fn shm_map(handle: u32, addr_hint: u64, prot: u64) -> i64 {
+    syscall3(SyscallNumber::ShmMap, handle as u64, addr_hint, prot)
+}
+
+/// Unmap a shared-memory region starting at `addr`.
+pub fn shm_unmap(addr: u64) -> i64 {
+    syscall3(SyscallNumber::ShmUnmap, addr, 0, 0)
 }
 
 /// Read up to `buf.len()` bytes from the serial console (`Cap::ConsoleIo`).

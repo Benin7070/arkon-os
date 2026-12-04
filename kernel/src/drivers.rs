@@ -70,16 +70,27 @@ fn init_virtio_blk(dev: PciDeviceInfo, hhdm: HhdmOffset) {
         let Ok(req_frame) = mem.frames.alloc_frame() else {
             return None;
         };
-        Some((q_base, req_frame))
+        let Ok(data_frame) = mem.frames.alloc_frame() else {
+            let _ = mem.frames.dealloc_frame(req_frame);
+            return None;
+        };
+        Some((q_base, req_frame, data_frame))
     })
     .flatten();
 
-    let Some((q_base, req_frame)) = dma else {
+    let Some((q_base, req_frame, data_frame)) = dma else {
         kprintln!("[err]  failed to allocate VirtIO DMA frames");
         return;
     };
 
-    match VirtioBlk::init(X86PortIo, HhdmPhysMemory(hhdm), io_base, q_base, req_frame) {
+    match VirtioBlk::init(
+        X86PortIo,
+        HhdmPhysMemory(hhdm),
+        io_base,
+        q_base,
+        req_frame,
+        data_frame,
+    ) {
         Ok(blk) => {
             let sectors = blk.sector_count();
             kprintln!(

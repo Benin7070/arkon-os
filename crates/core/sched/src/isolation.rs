@@ -11,6 +11,8 @@ pub const MAX_DOMAINS: usize = 32;
 pub struct DomainInfo {
     /// Unique domain identifier.
     pub id: DomainId,
+    /// Monotonic generation distinguishing reused domain slots.
+    pub generation: u32,
     /// Human-readable domain label.
     pub name: &'static str,
     /// Explicit capability bitmask granted to tasks in this domain.
@@ -26,6 +28,7 @@ pub struct DomainInfo {
 /// Fixed-capacity registry of active isolation domains (zero heap allocation).
 pub struct DomainTable {
     slots: [Option<DomainInfo>; MAX_DOMAINS],
+    next_gen: u32,
 }
 
 impl Default for DomainTable {
@@ -40,13 +43,14 @@ impl DomainTable {
         let mut slots = [None; MAX_DOMAINS];
         slots[0] = Some(DomainInfo {
             id: DomainId(0),
+            generation: 1,
             name: "kernel",
             caps: CapSet::kernel_full(),
             quota_frames: usize::MAX,
             used_frames: 0,
             page_table_root: None,
         });
-        Self { slots }
+        Self { slots, next_gen: 2 }
     }
 
     /// Create a new isolation domain with explicit capabilities and memory quota.
@@ -60,8 +64,11 @@ impl DomainTable {
         for (idx, slot) in self.slots.iter_mut().enumerate().skip(1) {
             if slot.is_none() {
                 let id = DomainId(idx as u16);
+                let generation = self.next_gen;
+                self.next_gen = self.next_gen.wrapping_add(1).max(1);
                 *slot = Some(DomainInfo {
                     id,
+                    generation,
                     name,
                     caps,
                     quota_frames,
@@ -114,6 +121,15 @@ impl DomainTable {
     /// Release `frames` back to `domain`'s quota.
     pub fn release_frames(&mut self, domain: DomainId, frames: usize) {
         if let Some(Some(info)) = self.slots.get_mut(domain.0 as usize) {
+            info.used_frames = info.used_frames.saturating_sub(frames);
+        }
+    }
+
+    /// Release `frames` back to `domain` only if its generation matches `expected_gen`.
+    pub fn release_frames_for_gen(&mut self, domain: DomainId, expected_gen: u32, frames: usize) {
+        if let Some(Some(info)) = self.slots.get_mut(domain.0 as usize)
+            && info.generation == expected_gen
+        {
             info.used_frames = info.used_frames.saturating_sub(frames);
         }
     }
