@@ -22,14 +22,15 @@ jobs:
   build:
     name: Build Docusaurus
     runs-on: ubuntu-latest
+    env:
+      # arkon-os uses SHA-256 Git object format (`extensions.objectformat=sha256`).
+      GIT_DEFAULT_HASH: sha256
     defaults:
       run:
         working-directory: docs
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
