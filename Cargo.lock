@@ -59,6 +59,7 @@ dependencies = [
  "ps2",
  "sched",
  "virtio_blk",
+ "virtio_net",
 ]
 
 [[package]]
@@ -72,6 +73,13 @@ dependencies = [
 
 [[package]]
 name = "mm"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
+name = "net"
 version = "0.1.0"
 dependencies = [
  "hal",
@@ -100,6 +108,13 @@ dependencies = [
 
 [[package]]
 name = "virtio_blk"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
+name = "virtio_net"
 version = "0.1.0"
 dependencies = [
  "hal",

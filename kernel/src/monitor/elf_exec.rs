@@ -41,9 +41,15 @@ pub(super) fn exec_app(archive: Option<&[u8]>, name: &str) {
         .with(Cap::Ipc)
         .with(Cap::MemAlloc);
     if name == "init" {
-        caps = caps.with(Cap::TaskControl).with(Cap::BlockIo);
+        caps = caps
+            .with(Cap::TaskControl)
+            .with(Cap::BlockIo)
+            .with(Cap::NetIo)
+            .with(Cap::Net);
     } else if name == "fs_srv" {
         caps = caps.with(Cap::BlockIo);
+    } else if name == "net_srv" {
+        caps = caps.with(Cap::NetIo);
     }
 
     match runtime::spawn_elf_app("elf-app", elf_bytes, &[], caps, 64, &[]) {

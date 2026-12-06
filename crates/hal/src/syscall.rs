@@ -16,7 +16,7 @@ pub enum SyscallNumber {
     GetTid = 5,
     /// Send an [`crate::ipc::IpcMessage`] via an endpoint handle (`rdi=handle, rsi=msg_ptr`).
     IpcSend = 6,
-    /// Receive an [`crate::ipc::IpcMessage`] via an endpoint handle (`rdi=handle, rsi=out_ptr`).
+    /// Receive an [`crate::ipc::IpcMessage`] via an endpoint handle (`rdi=handle, rsi=out_ptr, rdx=flags`).
     IpcRecv = 7,
     /// Create an IPC endpoint owned by caller with `rdi=EndpointRights` (`returns handle`).
     IpcCreate = 8,
@@ -48,6 +48,12 @@ pub enum SyscallNumber {
     ShmMap = 21,
     /// Unmap a shared-memory region starting at `rdi=addr`.
     ShmUnmap = 22,
+    /// Query attached network interface MAC/link info into `rdi=info_ptr` (`Cap::NetIo`).
+    NetInfo = 23,
+    /// Transmit raw Ethernet frame `[rdi=buf_ptr, rsi=len]` (`Cap::NetIo`).
+    NetSend = 24,
+    /// Receive raw Ethernet frame into `[rdi=buf_ptr, rsi=cap]`, `rdx=blocking` (`Cap::NetIo`).
+    NetRecv = 25,
 }
 
 impl SyscallNumber {
@@ -76,10 +82,16 @@ impl SyscallNumber {
             20 => Some(Self::ShmCreate),
             21 => Some(Self::ShmMap),
             22 => Some(Self::ShmUnmap),
+            23 => Some(Self::NetInfo),
+            24 => Some(Self::NetSend),
+            25 => Some(Self::NetRecv),
             _ => None,
         }
     }
 }
+
+/// Pass `rdx = IPC_RECV_NONBLOCK` to [`SyscallNumber::IpcRecv`] for non-blocking poll.
+pub const IPC_RECV_NONBLOCK: u64 = 1;
 
 /// Protection flags passed to [`SyscallNumber::Mmap`] (`W^X` enforced: `WRITE | EXEC` rejected).
 pub const PROT_READ: u64 = 1 << 0;
@@ -131,8 +143,10 @@ pub const ERR_BAD_ADDRESS: i64 = -3;
 pub const ERR_IPC_FAILED: i64 = -4;
 /// Spawn or domain operation failed (not found, quota/table limit, or invalid domain).
 pub const ERR_INVALID_ARG: i64 = -5;
-/// Block device or memory-mapping operation failed.
+/// Block device, network device, or memory-mapping operation failed.
 pub const ERR_IO_FAILED: i64 = -6;
+/// Non-blocking IPC/network operation has no data ready yet.
+pub const ERR_WOULD_BLOCK: i64 = -7;
 
 /// Callback invoked when a user thread executes a `syscall` instruction.
 ///

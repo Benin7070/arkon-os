@@ -348,6 +348,18 @@ impl IpcTable {
         handle: HandleId,
         on_shm_drop: &mut impl FnMut(ShmDrop),
     ) -> Result<RecvOutcome, IpcError> {
+        self.try_recv_opt(receiver_domain, caller, handle, true, on_shm_drop)
+    }
+
+    /// Receive an IPC message; when `wait_if_empty` is `false`, returns `WouldBlock` without registering a waiter.
+    pub fn try_recv_opt(
+        &mut self,
+        receiver_domain: DomainId,
+        caller: ThreadId,
+        handle: HandleId,
+        wait_if_empty: bool,
+        on_shm_drop: &mut impl FnMut(ShmDrop),
+    ) -> Result<RecvOutcome, IpcError> {
         let entry = self.lookup_handle(receiver_domain, handle)?;
         if !entry.rights.has(EndpointRights::RECV) {
             return Err(IpcError::PermissionDenied);
@@ -361,7 +373,9 @@ impl IpcTable {
             return Err(IpcError::PeerClosed);
         };
         if ep.len == 0 {
-            ep.recv_waiters.push(caller);
+            if wait_if_empty {
+                ep.recv_waiters.push(caller);
+            }
             return Ok(RecvOutcome::WouldBlock);
         }
 

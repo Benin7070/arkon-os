@@ -1,4 +1,4 @@
-//! Kernel device enumeration, IOAPIC IRQ routing, and IRQ-driven VirtIO-Blk I/O.
+//! IRQ-driven VirtIO block device driver state and self-test.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -7,7 +7,6 @@ use hal::block::{BlockDevice, BlockError, SECTOR_SIZE};
 use hal::mem::{HhdmOffset, HhdmPhysMemory};
 use hal::task::ThreadId;
 use pci::PciDeviceInfo;
-use ps2::Ps2Keyboard;
 use virtio_blk::{MAX_DMA_SECTORS, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT, VirtioBlk};
 
 use crate::{CurrentPlatform, kprintln, runtime};
@@ -16,32 +15,12 @@ use runtime::IrqLock;
 #[cfg(target_arch = "x86_64")]
 use arch_x86_64::pci::{X86PciConfigIo, X86PortIo};
 
-const MAX_PCI_DEVICES: usize = 32;
-
-struct PciRegistry {
-    devices: [Option<PciDeviceInfo>; MAX_PCI_DEVICES],
-    count: usize,
-}
-
-impl PciRegistry {
-    const fn empty() -> Self {
-        Self {
-            devices: [None; MAX_PCI_DEVICES],
-            count: 0,
-        }
-    }
-}
-
-static PCI_REG: IrqLock<PciRegistry> = IrqLock::new(PciRegistry::empty());
 static BLK_BUSY: AtomicBool = AtomicBool::new(false);
 static BLK_WAITER: IrqLock<Option<ThreadId>> = IrqLock::new(None);
 static BLK_IRQS: AtomicU64 = AtomicU64::new(0);
-static PS2_IRQS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_arch = "x86_64")]
 static BLK_DEV: IrqLock<Option<VirtioBlk<X86PortIo, HhdmPhysMemory>>> = IrqLock::new(None);
-#[cfg(target_arch = "x86_64")]
-static PS2_KBD: IrqLock<Ps2Keyboard> = IrqLock::new(Ps2Keyboard::new());
 
 fn virtio_blk_irq_handler(_gsi: u8) {
     #[cfg(target_arch = "x86_64")]
@@ -56,64 +35,8 @@ fn virtio_blk_irq_handler(_gsi: u8) {
     }
 }
 
-fn ps2_irq_handler(_gsi: u8) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut out = [0u8; 32];
-        let mut len = 0usize;
-        PS2_KBD.with(|kbd| {
-            for _ in 0..16 {
-                let Some(seq) = kbd.poll_scancode(&X86PortIo) else {
-                    break;
-                };
-                let slice = seq.as_slice();
-                if len + slice.len() <= out.len() {
-                    out[len..len + slice.len()].copy_from_slice(slice);
-                    len += slice.len();
-                }
-            }
-        });
-        PS2_IRQS.fetch_add(1, Ordering::Relaxed);
-        if len > 0 {
-            runtime::push_input_bytes(&out[..len]);
-        }
-    }
-}
-
-fn com1_irq_handler(_gsi: u8) {
-    runtime::drain_serial_input();
-}
-
-/// Enumerate PCI devices and initialize supported hardware drivers.
-pub fn init(hhdm: Option<HhdmOffset>) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut reg = PciRegistry::empty();
-        reg.count = pci::enumerate(&X86PciConfigIo, &mut reg.devices);
-        kprintln!("[pci]  discovered {} PCI device(s)", reg.count);
-
-        if let Some(hhdm_off) = hhdm {
-            for dev in reg.devices[..reg.count].iter().flatten() {
-                let is_virtio_blk =
-                    dev.vendor_id == 0x1AF4 && (dev.device_id == 0x1001 || dev.device_id == 0x1042);
-                if is_virtio_blk && (dev.bars[0] & 0x1) == 1 {
-                    init_virtio_blk(*dev, hhdm_off);
-                    break;
-                }
-            }
-        }
-
-        PCI_REG.with(|slot| *slot = reg);
-        PS2_KBD.with(|kbd| kbd.init(&X86PortIo));
-        CurrentPlatform::register_irq_handler(1, ps2_irq_handler);
-        CurrentPlatform::unmask_irq(1);
-        CurrentPlatform::register_irq_handler(4, com1_irq_handler);
-        CurrentPlatform::unmask_irq(4);
-    }
-}
-
 #[cfg(target_arch = "x86_64")]
-fn init_virtio_blk(dev: PciDeviceInfo, hhdm: HhdmOffset) {
+pub(super) fn init_virtio_blk(dev: PciDeviceInfo, hhdm: HhdmOffset) {
     pci::enable_bus_master_and_io(&X86PciConfigIo, dev.addr);
     let io_base = (dev.bars[0] & !0x3) as u16;
     let qsize = VirtioBlk::<X86PortIo, HhdmPhysMemory>::probe_queue_size(&X86PortIo, io_base);
@@ -173,10 +96,6 @@ fn init_virtio_blk(dev: PciDeviceInfo, hhdm: HhdmOffset) {
 
 pub fn irq_count() -> u64 {
     BLK_IRQS.load(Ordering::Relaxed)
-}
-
-pub fn ps2_irq_count() -> u64 {
-    PS2_IRQS.load(Ordering::Relaxed)
 }
 
 pub fn block_sector_count() -> Option<u64> {
@@ -249,12 +168,10 @@ fn execute_irq_batched(
             blk.submit_batch(req_type, lba, data_slice, chunk)
         })?;
 
-        // Wait on hardware IRQ wakeup (`WaitReason::Io`) while interrupts are armed.
         let mut spins = 0usize;
         loop {
             if CurrentPlatform::interrupts_enabled() {
                 let tid = runtime::current_thread_id();
-                // Lock order matches `virtio_blk_irq_handler`: `BLK_DEV` -> `BLK_WAITER` -> `SCHED`.
                 let need_yield = BLK_DEV.with(|slot| {
                     let done = slot.as_ref().is_none_or(VirtioBlk::is_request_done);
                     if done {
@@ -309,30 +226,6 @@ fn execute_irq_batched(
         off += chunk;
     }
     Ok(())
-}
-
-/// Print all discovered PCI devices to the console.
-pub fn list_pci() {
-    PCI_REG.with(|reg| {
-        if reg.count == 0 {
-            kprintln!("[pci] no PCI devices found");
-            return;
-        }
-        for dev in reg.devices[..reg.count].iter().flatten() {
-            kprintln!(
-                "  {:02x}:{:02x}.{}  {:04x}:{:04x}  {:<18} bar0={:#010x} irq={} pin={}",
-                dev.addr.bus,
-                dev.addr.dev,
-                dev.addr.func,
-                dev.vendor_id,
-                dev.device_id,
-                dev.class_name(),
-                dev.bars[0],
-                dev.irq_line,
-                dev.irq_pin
-            );
-        }
-    });
 }
 
 /// Exercise IRQ-driven `virtio_blk` non-destructively on the tail sector.

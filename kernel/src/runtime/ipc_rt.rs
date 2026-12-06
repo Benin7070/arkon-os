@@ -140,16 +140,22 @@ pub fn ipc_send(handle: HandleId, msg: IpcMessage) -> Result<(), IpcError> {
     }
 }
 
-/// Receive an IPC message for the current thread, blocking on `WaitReason::Ipc` if empty.
-pub fn ipc_recv(handle: HandleId) -> Result<IpcMessage, IpcError> {
+/// Receive an IPC message for the current thread (`blocking=true` waits on `WaitReason::Ipc`).
+pub fn ipc_recv_opt(handle: HandleId, blocking: bool) -> Result<Option<IpcMessage>, IpcError> {
     loop {
         let cpu = CurrentPlatform::cpu_id();
         let outcome = IPC.with(|ipc| {
             tasking::with_scheduler(|s| {
                 let cur = s.current_thread_on(cpu);
-                let res = ipc.try_recv(cur.domain, cur.id, handle, &mut release_dropped_shm);
+                let res = ipc.try_recv_opt(
+                    cur.domain,
+                    cur.id,
+                    handle,
+                    blocking,
+                    &mut release_dropped_shm,
+                );
                 match res {
-                    Ok(RecvOutcome::WouldBlock) => {
+                    Ok(RecvOutcome::WouldBlock) if blocking => {
                         let _ = s.block_current_on(cpu, WaitReason::Ipc, None);
                     }
                     Ok(RecvOutcome::Received {
@@ -168,9 +174,14 @@ pub fn ipc_recv(handle: HandleId) -> Result<IpcMessage, IpcError> {
                 if wake_sender.is_some() {
                     tasking::maybe_nudge_idle_cpu();
                 }
-                return Ok(msg);
+                return Ok(Some(msg));
             }
-            Ok(RecvOutcome::WouldBlock) => CurrentPlatform::yield_now(),
+            Ok(RecvOutcome::WouldBlock) => {
+                if !blocking {
+                    return Ok(None);
+                }
+                CurrentPlatform::yield_now();
+            }
             Err(err) => return Err(err),
         }
     }

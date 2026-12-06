@@ -18,16 +18,16 @@ tags: [overview, architecture]
 
 ```mermaid
 flowchart TB
-    User["user/apps/* & user/services/fs_srv"] -->|"user/sdk + hal ABI"| HAL["crates/hal"]
-    UserFs["user/services/fs_srv"] -->|"pure no_std lib"| FS["crates/core/fs"]
+    User["user/apps/*"] -->|"user/sdk + hal ABI"| HAL["crates/hal"]
+    UserSrv["user/services/{fs_srv,net_srv}"] -->|"pure no_std libs"| CoreSrv["crates/core/{fs,net}"]
+    CoreSrv --> HAL
     Kernel["kernel/ (thin wiring)"] --> HAL
     Kernel --> Arch["crates/arch/x86_64"]
     Kernel --> Core["crates/core/{mm,sched,ipc,elf}"]
-    Kernel --> Drivers["crates/drivers/{pci,fb_console,virtio_blk}"]
+    Kernel --> Drivers["crates/drivers/{pci,fb_console,ps2,virtio_blk,virtio_net}"]
     Arch --> HAL
     Core --> HAL
     Drivers --> HAL
-    FS --> HAL
 ```
 
 ## Quick Commands
@@ -60,7 +60,8 @@ npm --prefix docs run build
 - **[ArkonFS Persistent Storage & Model C Stack](/subsystems/arkonfs-and-storage):** On-disk layout, scrub-on-unlink, Ring 3 `fs_srv`, and zero-copy `Shm` I/O.
 - **[SMP, APIC/IOAPIC & Interrupt-Driven Drivers](/subsystems/smp-and-irq-drivers):** Multi-core bring-up, LAPIC timer, IOAPIC GSI routing, IPIs, and IRQ-driven block completions.
 - **[PS/2 Keyboard Input & Interactive Terminal](/subsystems/ps2-and-interactive-terminal):** ISA IRQ1 PS/2 keyboard driver, interrupt-driven console input ring, and cursor/CSI framebuffer terminal.
+- **[VirtIO-Net, Core Net Stack & Ring 3 `net_srv`](/subsystems/networking-virtio-net-srv):** Legacy `virtio-net-pci` IOAPIC driver, zero-allocation `ARP`/`IPv4`/`ICMP`/`UDP`/`DNS` stack, and capability-gated Ring 3 networking.
 
 ### Userspace & Services
 - **[ELF64 Loader, Initrd & Userspace SDK](/userspace/elf-loader-and-initrd):** `W^X` ELF64 parser, USTAR `initrd.tar`, and isolated `user/` workspace.
-- **[Syscall ABI, Capability IPC & Ring 3 Services](/userspace/syscall-abi-and-services):** System calls `1..=22`, `init`, `fs_srv`, and interactive `ash` shell.
+- **[Syscall ABI, Capability IPC & Ring 3 Services](/userspace/syscall-abi-and-services):** System calls `1..=25`, `init`, `fs_srv`, `net_srv`, and interactive `ash` shell.

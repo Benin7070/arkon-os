@@ -2,8 +2,8 @@
 #![no_main]
 
 use arkon_sdk::{
-    Cap, CapSet, EndpointRights, FsClient, IpcMessage, get_dom, ipc_close, ipc_create, ipc_recv,
-    println, spawn, wait_domain,
+    Cap, CapSet, EndpointRights, FsClient, IpcMessage, NetClient, get_dom, ipc_close, ipc_create,
+    ipc_recv, println, spawn, spawn_ex, wait_domain,
 };
 
 arkon_sdk::entry!(main);
@@ -73,11 +73,41 @@ fn main() -> i32 {
         let _ = wait_domain(fstest_dom as u16);
     }
 
-    // 4. Launch interactive Ring 3 shell `ash` sharing `fs_ep`.
-    let ash_caps = worker_caps.with(Cap::TaskControl);
-    let ash_dom = spawn("ash", ash_caps, 64, Some((fs_ep, client_rights)));
+    // 4. Launch privileged `net_srv` holding `Cap::NetIo` and run `nettest` (zero NetIo).
+    let (net_srv_dom, net_ep) = launch_net_srv(worker_caps);
+    if let Some(ep) = net_ep {
+        let net_cli_caps = worker_caps.with(Cap::Net);
+        let nettest_dom = spawn("nettest", net_cli_caps, 64, Some((ep, client_rights)));
+        if nettest_dom > 0 {
+            let _ = wait_domain(nettest_dom as u16);
+        }
+    }
+
+    // 5. Launch interactive Ring 3 shell `ash` sharing `fs_ep` (handle 0) and `net_ep` (handle 1).
+    let ash_caps = worker_caps.with(Cap::TaskControl).with(Cap::Net);
+    let ash_dom = spawn_ex(
+        "ash",
+        None,
+        "",
+        ash_caps,
+        128,
+        [
+            Some((fs_ep, client_rights)),
+            net_ep.map(|ep| (ep, client_rights)),
+        ],
+    );
     if ash_dom > 0 {
         let _ = wait_domain(ash_dom as u16);
+    }
+
+    if let Some(ep) = net_ep {
+        if let Ok(mut net) = NetClient::connect(ep) {
+            let _ = net.shutdown_server();
+        }
+        let _ = ipc_close(ep);
+    }
+    if net_srv_dom > 0 {
+        let _ = wait_domain(net_srv_dom as u16);
     }
 
     if let Ok(fs) = FsClient::connect(fs_ep) {
@@ -88,6 +118,29 @@ fn main() -> i32 {
         let _ = wait_domain(fs_srv_dom as u16);
     }
 
-    println!("[init] orchestration complete (fs_srv=dom#{fs_srv_dom})");
+    println!("[init] orchestration complete (fs_srv=dom#{fs_srv_dom} net_srv=dom#{net_srv_dom})");
     0
+}
+
+fn launch_net_srv(worker_caps: CapSet) -> (i64, Option<u32>) {
+    let broker = ipc_create(EndpointRights::all());
+    if broker < 0 {
+        return (-1, None);
+    }
+    let dom = spawn(
+        "net_srv",
+        worker_caps.with(Cap::NetIo),
+        64,
+        Some((broker as u32, EndpointRights::all())),
+    );
+    let mut reg = IpcMessage::zeroed();
+    if dom <= 0 || ipc_recv(broker as u32, &mut reg) < 0 || reg.transferred_handle < 0 {
+        let _ = ipc_close(broker as u32);
+        if dom > 0 {
+            let _ = wait_domain(dom as u16);
+        }
+        return (dom, None);
+    }
+    let _ = ipc_close(broker as u32);
+    (dom, Some(reg.transferred_handle as u32))
 }

@@ -3,12 +3,14 @@ resolver = "2"
 members = [
     "sdk",
     "services/fs_srv",
+    "services/net_srv",
     "apps/hello",
     "apps/sysprobe",
     "apps/init",
     "apps/echo_srv",
     "apps/echo_cli",
     "apps/fstest",
+    "apps/nettest",
     "apps/ash",
     "apps/text",
 ]

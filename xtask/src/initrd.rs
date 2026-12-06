@@ -5,7 +5,8 @@ use std::process::Command;
 use crate::{Arch, cargo_bin, run_step};
 
 const USER_APPS: &[&str] = &[
-    "hello", "sysprobe", "init", "echo_srv", "echo_cli", "fs_srv", "fstest", "ash", "text",
+    "hello", "sysprobe", "init", "echo_srv", "echo_cli", "fs_srv", "net_srv", "fstest", "nettest",
+    "ash", "text",
 ];
 
 fn user_rustflags(linker_script: Option<&Path>) -> String {

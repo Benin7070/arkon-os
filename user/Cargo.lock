@@ -72,6 +72,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "net"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
+name = "net_srv"
+version = "0.1.0"
+dependencies = [
+ "arkon_sdk",
+ "hal",
+ "net",
+]
+
+[[package]]
+name = "nettest"
+version = "0.1.0"
+dependencies = [
+ "arkon_sdk",
+ "hal",
+]
+
+[[package]]
 name = "sysprobe"
 version = "0.1.0"
 dependencies = [

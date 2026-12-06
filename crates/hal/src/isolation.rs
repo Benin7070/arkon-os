@@ -18,6 +18,10 @@ pub enum Cap {
     Ipc = 1 << 5,
     /// Perform raw 512-byte sector I/O on attached block devices (reserved for storage servers).
     BlockIo = 1 << 6,
+    /// Perform raw Ethernet frame TX/RX on attached network devices (reserved for net servers).
+    NetIo = 1 << 7,
+    /// Access capability-gated network sockets through `net_srv`.
+    Net = 1 << 8,
 }
 
 /// Bitmask of capabilities granted to an isolation domain.
@@ -45,7 +49,9 @@ impl CapSet {
                 | (Cap::TelemetryRead as u32)
                 | (Cap::SysAdmin as u32)
                 | (Cap::Ipc as u32)
-                | (Cap::BlockIo as u32),
+                | (Cap::BlockIo as u32)
+                | (Cap::NetIo as u32)
+                | (Cap::Net as u32),
         )
     }
 

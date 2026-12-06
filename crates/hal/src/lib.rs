@@ -12,6 +12,8 @@ pub mod io;
 pub mod ipc;
 pub mod isolation;
 pub mod mem;
+pub mod net;
+pub mod net_ipc;
 pub mod paging;
 pub mod syscall;
 pub mod task;

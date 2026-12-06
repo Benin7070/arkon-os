@@ -10,7 +10,7 @@ use hal::mem::HhdmPhysMemory;
 use hal::paging::{PageFlags, PageMapper};
 use hal::syscall::{
     ERR_BAD_ADDRESS, ERR_INVALID_ARG, ERR_INVALID_SYSCALL, ERR_IPC_FAILED, ERR_PERMISSION_DENIED,
-    SpawnArgs, SyscallNumber,
+    ERR_WOULD_BLOCK, IPC_RECV_NONBLOCK, SpawnArgs, SyscallNumber,
 };
 use ipc::{HandleId, IpcError};
 
@@ -44,7 +44,7 @@ pub fn handle_syscall(num: u64, arg0: u64, arg1: u64, arg2: u64) -> i64 {
         }
         SyscallNumber::GetTid => runtime::current_thread_id().0 as i64,
         SyscallNumber::IpcSend => sys_ipc_send(arg0, arg1),
-        SyscallNumber::IpcRecv => sys_ipc_recv(arg0, arg1),
+        SyscallNumber::IpcRecv => sys_ipc_recv(arg0, arg1, arg2),
         SyscallNumber::IpcCreate => sys_ipc_create(arg0),
         SyscallNumber::IpcClose => sys_ipc_close(arg0),
         SyscallNumber::IpcGrant => sys_ipc_grant(arg0, arg1, arg2),
@@ -60,6 +60,9 @@ pub fn handle_syscall(num: u64, arg0: u64, arg1: u64, arg2: u64) -> i64 {
         SyscallNumber::ShmCreate => sys_io::sys_shm_create(arg0, arg1),
         SyscallNumber::ShmMap => sys_io::sys_shm_map(arg0, arg1, arg2),
         SyscallNumber::ShmUnmap => sys_io::sys_shm_unmap(arg0),
+        SyscallNumber::NetInfo => sys_io::sys_net_info(arg0),
+        SyscallNumber::NetSend => sys_io::sys_net_send(arg0, arg1),
+        SyscallNumber::NetRecv => sys_io::sys_net_recv(arg0, arg1, arg2),
     }
 }
 
@@ -143,7 +146,7 @@ fn sys_ipc_send(raw_handle: u64, msg_ptr: u64) -> i64 {
     }
 }
 
-fn sys_ipc_recv(raw_handle: u64, out_ptr: u64) -> i64 {
+fn sys_ipc_recv(raw_handle: u64, out_ptr: u64, flags: u64) -> i64 {
     if runtime::require_cap(Cap::Ipc).is_err() {
         return ERR_PERMISSION_DENIED;
     }
@@ -154,14 +157,16 @@ fn sys_ipc_recv(raw_handle: u64, out_ptr: u64) -> i64 {
         return ERR_BAD_ADDRESS;
     }
 
-    match runtime::ipc_recv(HandleId(handle_idx)) {
-        Ok(msg) => {
+    let blocking = (flags & IPC_RECV_NONBLOCK) == 0;
+    match runtime::ipc_recv_opt(HandleId(handle_idx), blocking) {
+        Ok(Some(msg)) => {
             // SAFETY: `out_ptr` is verified canonical user space mapped `USER | WRITE`.
             unsafe {
                 (out_ptr as *mut IpcMessage).write_unaligned(msg);
             }
             msg.len as i64
         }
+        Ok(None) => ERR_WOULD_BLOCK,
         Err(err) => map_ipc_error(err),
     }
 }

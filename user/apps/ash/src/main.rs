@@ -5,14 +5,16 @@ extern crate alloc;
 
 mod builtins;
 mod editor;
+mod net_cmds;
 
-use arkon_sdk::{FsClient, get_dom, print, println};
+use arkon_sdk::{FsClient, NetClient, get_dom, print, println};
 use editor::LineEditor;
 
 arkon_sdk::entry!(main);
 
 fn main() -> i32 {
     let fs = FsClient::connect(0).ok();
+    let net = NetClient::connect(1).ok();
     println!(
         "[ash] arkon-os Ring 3 shell (dom#{}) - type 'help' or 'exit'",
         get_dom()
@@ -27,13 +29,13 @@ fn main() -> i32 {
             break;
         }
         if !cmd.is_empty() {
-            last_status = dispatch(cmd, fs.as_ref(), last_status);
+            last_status = dispatch(cmd, fs.as_ref(), net.as_ref(), last_status);
         }
     }
     0
 }
 
-fn dispatch(cmd: &str, fs: Option<&FsClient>, last_status: i32) -> i32 {
+fn dispatch(cmd: &str, fs: Option<&FsClient>, net: Option<&NetClient>, last_status: i32) -> i32 {
     if let Some((left, right)) = cmd.split_once('|') {
         return builtins::cmd_pipeline(left, right);
     }
@@ -41,7 +43,7 @@ fn dispatch(cmd: &str, fs: Option<&FsClient>, last_status: i32) -> i32 {
     match cmd {
         "help" => {
             println!(
-                "ash commands: help | clear | ls | cat <f> | write <f> <txt> | rm <f> | mkbin <f> | mmaptest | heaptest | status | run <app|/disk/f> [args] | <l> | <r> | exit"
+                "ash commands: help | clear | ls | cat <f> | write <f> <txt> | rm <f> | mkbin <f> | mmaptest | heaptest | netstat | ping <ip> | dns <host> | udp <ip> <port> <msg> | status | run <app|/disk/f> [args] | <l> | <r> | exit"
             );
             0
         }
@@ -61,6 +63,7 @@ fn dispatch(cmd: &str, fs: Option<&FsClient>, last_status: i32) -> i32 {
             builtins::cmd_heaptest();
             0
         }
+        "netstat" => net_cmds::cmd_netstat(net),
         "status" => {
             println!("[ash] last exit={last_status}");
             0
@@ -81,6 +84,13 @@ fn dispatch(cmd: &str, fs: Option<&FsClient>, last_status: i32) -> i32 {
             builtins::cmd_mkbin(fs, c.strip_prefix("mkbin ").unwrap_or(""));
             0
         }
+        c if c.starts_with("ping ") => {
+            net_cmds::cmd_ping(net, c.strip_prefix("ping ").unwrap_or("").trim())
+        }
+        c if c.starts_with("dns ") => {
+            net_cmds::cmd_dns(net, c.strip_prefix("dns ").unwrap_or("").trim())
+        }
+        c if c.starts_with("udp ") => net_cmds::cmd_udp(net, c.strip_prefix("udp ").unwrap_or("")),
         c if c.starts_with("run ") => builtins::cmd_run(fs, c.strip_prefix("run ").unwrap_or("")),
         other => {
             println!("[ash] unknown '{other}' (try 'help')");

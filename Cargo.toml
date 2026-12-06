@@ -10,10 +10,12 @@ members = [
     "crates/core/ipc",
     "crates/core/elf",
     "crates/core/fs",
+    "crates/core/net",
     "crates/drivers/pci",
     "crates/drivers/fb_console",
     "crates/drivers/ps2",
     "crates/drivers/virtio_blk",
+    "crates/drivers/virtio_net",
 ]
 default-members = [
     "xtask",
@@ -23,10 +25,12 @@ default-members = [
     "crates/core/ipc",
     "crates/core/elf",
     "crates/core/fs",
+    "crates/core/net",
     "crates/drivers/pci",
     "crates/drivers/fb_console",
     "crates/drivers/ps2",
     "crates/drivers/virtio_blk",
+    "crates/drivers/virtio_net",
 ]
 
 [workspace.package]
@@ -44,6 +48,7 @@ pci = { path = "crates/drivers/pci" }
 fb_console = { path = "crates/drivers/fb_console" }
 ps2 = { path = "crates/drivers/ps2" }
 virtio_blk = { path = "crates/drivers/virtio_blk" }
+virtio_net = { path = "crates/drivers/virtio_net" }
 arch_x86_64 = { path = "crates/arch/x86_64" }
 
 [profile.release]

@@ -23,7 +23,7 @@ pub use domains::{
 };
 pub use input::{push_input_bytes, read_input_bytes};
 pub use ipc_rt::{
-    ipc_close_handle, ipc_create_endpoint, ipc_grant_handle, ipc_recv, ipc_send, ipc_stats,
+    ipc_close_handle, ipc_create_endpoint, ipc_grant_handle, ipc_recv_opt, ipc_send, ipc_stats,
     shm_create_handle,
 };
 pub use tasking::{

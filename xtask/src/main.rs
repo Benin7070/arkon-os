@@ -19,10 +19,12 @@ const CORE_CRATES: &[&str] = &[
     "ipc",
     "elf",
     "fs",
+    "net",
     "pci",
     "fb_console",
     "ps2",
     "virtio_blk",
+    "virtio_net",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -460,6 +462,8 @@ fn spawn_qemu(root: &Path, esp_dir: &Path, opts: &Options) -> Result<Child, Stri
             &format!("if=none,id=vd0,format=raw,file={}", disk_path.display()),
         ])
         .args(["-device", "virtio-blk-pci,drive=vd0"])
+        .args(["-netdev", "user,id=net0"])
+        .args(["-device", "virtio-net-pci,netdev=net0"])
         .arg("-no-reboot");
 
     if opts.headless {

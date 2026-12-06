@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub mod fs_client;
 pub mod heap;
+pub mod net_client;
 pub mod pipe;
 
 pub use fs_client::FsClient;
@@ -16,9 +17,13 @@ pub use hal::fs_ipc::{
 };
 pub use hal::ipc::{EndpointRights, IPC_MAX_DATA, IpcMessage, NO_HANDLE};
 pub use hal::isolation::{Cap, CapSet};
+pub use hal::net::{MAX_ETH_FRAME, NetDeviceInfo};
+pub use hal::net_ipc::NetStackInfo;
 pub use hal::syscall::{
-    PROT_EXEC, PROT_READ, PROT_WRITE, SPAWN_MAX_ARGS, SPAWN_MAX_HANDLES, SpawnArgs, SyscallNumber,
+    IPC_RECV_NONBLOCK, PROT_EXEC, PROT_READ, PROT_WRITE, SPAWN_MAX_ARGS, SPAWN_MAX_HANDLES,
+    SpawnArgs, SyscallNumber,
 };
+pub use net_client::{NetClient, parse_ipv4};
 
 static ARGS_PTR: AtomicUsize = AtomicUsize::new(0);
 static ARGS_LEN: AtomicUsize = AtomicUsize::new(0);
@@ -124,6 +129,46 @@ pub fn ipc_recv(handle: u32, out: &mut IpcMessage) -> i64 {
         handle as u64,
         out as *mut IpcMessage as u64,
         0,
+    )
+}
+
+/// Non-blocking receive on capability IPC handle `handle` (`ERR_WOULD_BLOCK` if empty).
+pub fn ipc_recv_nonblock(handle: u32, out: &mut IpcMessage) -> i64 {
+    syscall3(
+        SyscallNumber::IpcRecv,
+        handle as u64,
+        out as *mut IpcMessage as u64,
+        IPC_RECV_NONBLOCK,
+    )
+}
+
+/// Query attached NIC MAC and link status into `info` (`Cap::NetIo`).
+pub fn net_info(info: &mut NetDeviceInfo) -> i64 {
+    syscall3(
+        SyscallNumber::NetInfo,
+        info as *mut NetDeviceInfo as u64,
+        0,
+        0,
+    )
+}
+
+/// Transmit one raw Ethernet frame (`Cap::NetIo`).
+pub fn net_send(frame: &[u8]) -> i64 {
+    syscall3(
+        SyscallNumber::NetSend,
+        frame.as_ptr() as u64,
+        frame.len() as u64,
+        0,
+    )
+}
+
+/// Receive one raw Ethernet frame (`Cap::NetIo`), optionally blocking on NIC RX IRQ.
+pub fn net_recv(buf: &mut [u8], blocking: bool) -> i64 {
+    syscall3(
+        SyscallNumber::NetRecv,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        u64::from(blocking),
     )
 }
 
